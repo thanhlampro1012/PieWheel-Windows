@@ -73,7 +73,8 @@ impl Drop for Overlay {
 /// Việc cần làm sau khi đã nhả borrow (đóng cửa sổ có thể gửi message lồng nhau).
 enum Finish {
     Cancel,
-    Lens(Image, (i32, i32)),
+    /// Ảnh vùng chọn, vị trí con trỏ, góc trên-trái vùng chọn (toạ độ màn hình).
+    Lens(Image, (i32, i32), (i32, i32)),
     Color(CardData),
 }
 
@@ -441,7 +442,8 @@ impl Overlay {
                 }
                 let r = norm_rect(p, (x, y));
                 let img = self.shot.dib.crop(r)?;
-                Some(Finish::Lens(img, screen))
+                let origin = (r.left.max(0) + self.shot.x, r.top.max(0) + self.shot.y);
+                Some(Finish::Lens(img, screen, origin))
             }
             Mode::Pick if dragged => {
                 self.ruler = Some((p, (x, y)));
@@ -467,6 +469,8 @@ impl Overlay {
             text: format!("{hex}\nrgb({r}, {g}, {b})"),
             at: (x + self.shot.x, y + self.shot.y),
             swatch: Some((r, g, b)),
+            pin: None,
+            table: None,
             url: false,
             translate: false,
         }))
@@ -527,7 +531,7 @@ fn finish(f: Finish) {
     }
     match f {
         Finish::Cancel => {}
-        Finish::Lens(img, at) => actions::spawn_lens(main, img, at, vi),
+        Finish::Lens(img, at, origin) => actions::spawn_lens(main, img, at, origin, vi),
         Finish::Color(data) => card::show(data, vi),
     }
     crate::schedule_idle_trim();

@@ -19,12 +19,14 @@ mod island;
 mod layout;
 mod ocr;
 mod overlay;
+mod pin;
 mod qr;
 mod renderer;
 mod spring;
 mod studio;
 mod submit;
 mod submit_pro;
+mod table;
 mod textops;
 mod theme;
 mod tray;
@@ -653,7 +655,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             return LRESULT(0);
         }
         WM_TIMER if wparam.0 == TIMER_DEV_EXIT => {
-            if !overlay::is_open() && !card::is_open() && !studio::is_open() {
+            if !overlay::is_open() && !card::is_open() && !studio::is_open() && pin::count() == 0 {
                 let _ = DestroyWindow(hwnd);
             }
             return LRESULT(0);

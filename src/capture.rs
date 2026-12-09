@@ -106,6 +106,13 @@ impl Dib {
         }
     }
 
+    /// DIB chứa bản sao của ảnh (để vẽ lại bằng GDI, vd cửa sổ ghim ảnh).
+    pub fn from_image(img: &Image) -> Option<Dib> {
+        let mut d = Dib::new(img.w as i32, img.h as i32)?;
+        d.bytes_mut().copy_from_slice(&img.bgra);
+        Some(d)
+    }
+
     pub fn dc(&self) -> HDC {
         self.dc
     }

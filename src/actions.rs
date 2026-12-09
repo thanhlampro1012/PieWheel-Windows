@@ -6,7 +6,7 @@ use crate::card::CardData;
 use crate::config::AppConfig;
 use crate::textops::{self, TextMode};
 use crate::zipstore::DosTime;
-use crate::{clipboard, context, explorer, ocr, qr, submit, submit_pro, window_ops};
+use crate::{clipboard, context, explorer, ocr, qr, submit, submit_pro, table, window_ops};
 use std::sync::atomic::{AtomicIsize, Ordering};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::SystemInformation::GetLocalTime;
@@ -282,44 +282,51 @@ pub fn spawn_code_format(target: isize) {
 
 /// SnapLens: đọc QR trước (nhanh, chính xác tuyệt đối), không có thì OCR.
 /// Kết quả được copy sẵn vào clipboard và hiện thẻ cạnh con trỏ `at`.
-pub fn spawn_lens(main: isize, img: Image, at: (i32, i32), vi: bool) {
+/// Thẻ luôn có nút "Ghim ảnh" (ghim lại đúng chỗ `origin` của vùng chọn).
+pub fn spawn_lens(main: isize, img: Image, at: (i32, i32), origin: (i32, i32), vi: bool) {
     std::thread::spawn(move || {
-        let (title, text) = match qr::decode_bgra(img.w, img.h, &img.bgra) {
-            Some(t) => (tr(vi, "Mã QR · đã copy", "QR code · copied"), t),
-            None => match ocr::recognize(&img) {
-                Ok(t) => (tr(vi, "Văn bản · đã copy", "Text · copied"), t),
-                Err(e) => return notify(main, "SnapLens", e, true),
-            },
+        let mut table = None;
+        let found = match qr::decode_bgra(img.w, img.h, &img.bgra) {
+            Some(t) => Ok((tr(vi, "Mã QR · đã copy", "QR code · copied"), t)),
+            None => ocr::recognize(&img).map(|o| {
+                table = table::build(&o.words);
+                (tr(vi, "Văn bản · đã copy", "Text · copied"), o.text)
+            }),
         };
-        if text.trim().is_empty() {
-            notify(
-                main,
-                "SnapLens",
+        let (title, text, copied) = match found {
+            Ok((title, text)) if !text.trim().is_empty() => {
+                clipboard::write_text(&text);
+                let lines = text.lines().count();
+                let title = if lines > 1 {
+                    format!("{title} · {lines} {}", tr(vi, "dòng", "lines"))
+                } else {
+                    title.to_string()
+                };
+                (title, text, true)
+            }
+            // Không có chữ (vd hình vẽ, công thức) → vẫn cho ghim ảnh.
+            Ok(_) => (
+                "SnapLens".to_string(),
                 tr(
                     vi,
-                    "Không nhận ra chữ hay mã QR nào trong vùng chọn",
-                    "No text or QR code found in the selection",
+                    "Không nhận ra chữ hay mã QR nào — vẫn có thể ghim ảnh này lên màn hình.",
+                    "No text or QR code found — you can still pin this image.",
                 )
-                .into(),
-                true,
-            );
-            return;
-        }
-        clipboard::write_text(&text);
-        let lines = text.lines().count();
-        let title = if lines > 1 {
-            format!("{title} · {lines} {}", tr(vi, "dòng", "lines"))
-        } else {
-            title.to_string()
+                .to_string(),
+                false,
+            ),
+            Err(e) => ("SnapLens".to_string(), e, false),
         };
-        let url = textops::is_url(&text);
+        let url = copied && textops::is_url(&text);
         let card = Box::new(CardData {
             title,
-            translate: !url,
+            translate: copied && !url,
             url,
             text,
             at,
             swatch: None,
+            pin: Some((img, origin)),
+            table,
         });
         let raw = Box::into_raw(card);
         unsafe {

@@ -2,8 +2,9 @@
 //! nút *Dịch* (mở Google Dịch trên trình duyệt), *Mở link* (QR là URL), *Đóng*.
 //! Tự đóng sau 20 giây không đụng tới, khi bấm Esc hoặc khi click ra ngoài.
 
+use crate::capture::Image;
 use crate::theme::{self, Rgba};
-use crate::{gdi, hook, textops};
+use crate::{clipboard, gdi, hook, pin, table, textops};
 use std::cell::RefCell;
 use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -39,12 +40,18 @@ pub struct CardData {
     pub url: bool,
     /// Có nút "Dịch".
     pub translate: bool,
+    /// Ảnh vùng chọn + góc trên-trái trên màn hình → nút "Ghim ảnh".
+    pub pin: Option<(Image, (i32, i32))>,
+    /// Bảng bóc từ OCR → nút "Bảng" (Markdown ↔ CSV).
+    pub table: Option<Vec<Vec<String>>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Btn {
     Open,
     Translate,
+    Pin,
+    Table,
     Close,
 }
 
@@ -60,6 +67,8 @@ struct Card {
     hover: Option<Btn>,
     tracking: bool,
     closing: bool,
+    /// Đang hiện bảng dạng: 0 = chữ gốc, 1 = Markdown, 2 = CSV.
+    table_fmt: u8,
 }
 
 impl Drop for Card {
@@ -90,8 +99,14 @@ fn with_card<R>(f: impl FnOnce(&mut Card) -> R) -> Option<R> {
     CARD.with(|c| c.try_borrow_mut().ok()?.as_mut().map(f))
 }
 
-fn btn_label(b: Btn, vi: bool) -> &'static str {
+fn btn_label(b: Btn, vi: bool, table_fmt: u8) -> &'static str {
     match (b, vi) {
+        (Btn::Pin, true) => "Ghim ảnh",
+        (Btn::Pin, false) => "Pin image",
+        (Btn::Table, true) if table_fmt == 1 => "Bảng CSV",
+        (Btn::Table, false) if table_fmt == 1 => "CSV",
+        (Btn::Table, true) => "Bảng MD",
+        (Btn::Table, false) => "Markdown",
         (Btn::Open, true) => "Mở link",
         (Btn::Open, false) => "Open link",
         (Btn::Translate, true) => "Dịch",
@@ -153,7 +168,7 @@ impl Card {
             };
             gdi::text(
                 dc,
-                btn_label(*b, self.vi),
+                btn_label(*b, self.vi, self.table_fmt),
                 *r,
                 self.font,
                 fg,
@@ -193,16 +208,47 @@ fn close() {
     }
 }
 
+/// Bảng → (tiêu đề, nội dung) theo định dạng 1 = Markdown, 2 = CSV.
+fn table_text(t: &[Vec<String>], fmt: u8, vi: bool) -> (String, String) {
+    let copied = if vi { "đã copy" } else { "copied" };
+    if fmt == 2 {
+        (format!("CSV · {copied}"), table::to_csv(t))
+    } else {
+        (format!("Markdown · {copied}"), table::to_markdown(t))
+    }
+}
+
 fn click(b: Btn) {
-    let Some((text, vi)) = with_card(|c| (c.data.text.clone(), c.vi)) else {
+    if b == Btn::Table {
+        // Đổi định dạng bảng, copy, giữ thẻ mở.
+        with_card(|c| {
+            let Some(t) = c.data.table.as_ref() else { return };
+            c.table_fmt = if c.table_fmt == 1 { 2 } else { 1 };
+            let (title, text) = table_text(t, c.table_fmt, c.vi);
+            clipboard::write_text(&text);
+            c.data.title = title;
+            c.data.text = text;
+            unsafe {
+                let _ = InvalidateRect(c.hwnd, None, false);
+            }
+        });
+        return;
+    }
+    let Some((text, vi, pin_img)) = with_card(|c| {
+        let p = if b == Btn::Pin { c.data.pin.take() } else { None };
+        (c.data.text.clone(), c.vi, p)
+    }) else {
         return;
     };
     match b {
         Btn::Open => open_url(text.trim()),
         Btn::Translate => open_url(&textops::translate_url(&text, if vi { "vi" } else { "en" })),
-        Btn::Close => {}
+        _ => {}
     }
     close();
+    if let Some((img, at)) = pin_img {
+        pin::show(&img, at);
+    }
 }
 
 fn lparam_xy(l: LPARAM) -> (i32, i32) {
@@ -314,18 +360,29 @@ pub fn show(data: CardData, vi: bool) {
     let pad = px(14.0);
     let body_left = pad;
     let body_w = width - 2 * pad - if data.swatch.is_some() { px(48.0) } else { 0 };
-    let text = preview(&data.text);
+    // Đo cả chữ gốc lẫn bảng Markdown/CSV để đổi định dạng không bị cắt chữ.
+    let mut candidates = vec![preview(&data.text)];
+    if let Some(t) = &data.table {
+        candidates.push(preview(&table::to_markdown(t)));
+        candidates.push(preview(&table::to_csv(t)));
+    }
     let measured = unsafe {
         let dc = GetDC(None);
-        let r = gdi::measure(
-            dc,
-            &text,
-            gdi::rect(0, 0, body_w, 0),
-            font,
-            DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX,
-        );
+        let mut best = gdi::rect(0, 0, 0, 0);
+        for text in &candidates {
+            let r = gdi::measure(
+                dc,
+                text,
+                gdi::rect(0, 0, body_w, 0),
+                font,
+                DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX,
+            );
+            if r.bottom - r.top > best.bottom - best.top {
+                best = r;
+            }
+        }
         ReleaseDC(None, dc);
-        r
+        best
     };
     let min_body = if data.swatch.is_some() {
         px(40.0)
@@ -342,6 +399,12 @@ pub fn show(data: CardData, vi: bool) {
     }
     if data.translate {
         kinds.push(Btn::Translate);
+    }
+    if data.table.is_some() {
+        kinds.push(Btn::Table);
+    }
+    if data.pin.is_some() {
+        kinds.push(Btn::Pin);
     }
     kinds.push(Btn::Close);
     let btn_h = px(30.0);
@@ -443,6 +506,7 @@ pub fn show(data: CardData, vi: bool) {
             hover: None,
             tracking: false,
             closing: false,
+            table_fmt: 0,
         })
     });
     unsafe {
