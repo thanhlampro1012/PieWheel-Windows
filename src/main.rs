@@ -976,6 +976,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             try_apply_update(hwnd);
             return LRESULT(0);
         }
+        install::PW_ACTIVATE => {
+            studio::open();
+            return LRESULT(0);
+        }
         update::PW_UPDATE_READY => {
             if lparam.0 != 0 {
                 let st = Box::from_raw(lparam.0 as *mut update::Staged);
@@ -1009,7 +1013,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     tray::CMD_UPDATE => update::spawn_check(hwnd.0 as isize, update::Mode::Manual),
                     tray::CMD_INSTALL => match install::install(false) {
                         Ok(exe) => {
-                            if install::launch(&exe, &["--wait"]).is_ok() {
+                            if install::launch(&exe, &["--wait", "--installed"]).is_ok() {
                                 let _ = DestroyWindow(hwnd);
                             }
                         }
@@ -1479,7 +1483,7 @@ fn main() {
                 && install::ask(install::prompt_text(cfg.is_vi(), already)))
         {
             let code = match install::install(true) {
-                Ok(exe) => match install::launch(&exe, &["--wait"]) {
+                Ok(exe) => match install::launch(&exe, &["--wait", "--installed"]) {
                     Ok(()) => 0,
                     Err(e) => {
                         log_line(&format!("Cài đặt: không chạy được bản đã cài: {e}"));
@@ -1509,7 +1513,10 @@ fn main() {
         let wait = if has("--wait") { 15_000 } else { 0 };
         match install::acquire_instance(wait) {
             Some(m) => Some(m),
-            None => return,
+            None => {
+                install::activate_running();
+                return;
+            }
         }
     };
     if !dev_mode {
@@ -1603,6 +1610,21 @@ fn main() {
         };
         actions::notify(hwnd.0 as isize, title, body.to_string(), false);
         studio::open();
+    }
+    if has("--installed") && !first_run {
+        let vi = with_app(|a| a.cfg.is_vi()).unwrap_or(true);
+        let (title, body) = if vi {
+            (
+                "Đã cài PieWheel",
+                "PieWheel chạy ở khay hệ thống. Giữ CapsLock để mở vòng tròn; mở lại app để vào Studio.",
+            )
+        } else {
+            (
+                "PieWheel installed",
+                "PieWheel runs in the tray. Hold CapsLock to open the wheel; launch it again for Studio.",
+            )
+        };
+        actions::notify(hwnd.0 as isize, title, body.to_string(), false);
     }
     if let Some(tag) = &updated_to {
         let vi = with_app(|a| a.cfg.is_vi()).unwrap_or(true);

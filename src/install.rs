@@ -29,6 +29,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 pub const EXE_NAME: &str = "PieWheel.exe";
+/// Bản thứ 2 được mở khi đã có PieWheel chạy → nhờ bản đang chạy mở Studio.
+pub const PW_ACTIVATE: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 42;
 const MUTEX: PCWSTR = w!("Local\\PieWheel_SingleInstance");
 const UNINSTALL_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\PieWheel";
 /// `CREATE_NO_WINDOW`: chạy `cmd.exe` không hiện cửa sổ đen.
@@ -93,6 +95,17 @@ fn release_instance(m: HANDLE) {
     unsafe {
         let _ = ReleaseMutex(m);
         let _ = CloseHandle(m);
+    }
+}
+
+/// Đã có PieWheel chạy: cho nó quyền đưa cửa sổ lên trước rồi nhờ nó mở Studio
+/// (bấm mở app lần nữa không còn "không có gì xảy ra").
+pub fn activate_running() {
+    unsafe {
+        if let Ok(h) = FindWindowW(w!("PieWheelOverlay"), w!("PieWheel")) {
+            let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(u32::MAX);
+            let _ = PostMessageW(h, PW_ACTIVATE, WPARAM(0), LPARAM(0));
+        }
     }
 }
 
