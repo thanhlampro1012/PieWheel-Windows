@@ -8,8 +8,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, GetSystemMetrics,
-    LoadIconW, SetForegroundWindow, TrackPopupMenu, HICON, IDI_APPLICATION, MF_GRAYED, MF_SEPARATOR, MF_STRING, SW_SHOWNORMAL,
-    SM_CXSMICON, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP,
+    LoadIconW, SetForegroundWindow, TrackPopupMenu, HICON, IDI_APPLICATION, MF_GRAYED,
+    MF_SEPARATOR, MF_STRING, SM_CXSMICON, SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP,
 };
 
 pub const WM_TRAY: u32 = WM_APP + 10;
@@ -129,7 +129,11 @@ fn file_dialog(owner: HWND, save: bool, title: &str) -> Option<std::path::PathBu
 
 /// Xuất profile hiện có ra file `.json` để sao lưu / chia sẻ.
 pub fn export_profiles(owner: HWND, vi: bool) {
-    let title = if vi { "Xuất profiles" } else { "Export profiles" };
+    let title = if vi {
+        "Xuất profiles"
+    } else {
+        "Export profiles"
+    };
     let Some(path) = file_dialog(owner, true, title) else {
         return;
     };
@@ -142,7 +146,11 @@ pub fn export_profiles(owner: HWND, vi: bool) {
 
 /// Nhập profile từ file `.json` (thay danh sách hiện tại). `true` = đã đổi cấu hình.
 pub fn import_profiles(owner: HWND, vi: bool) -> bool {
-    let title = if vi { "Nhập profiles" } else { "Import profiles" };
+    let title = if vi {
+        "Nhập profiles"
+    } else {
+        "Import profiles"
+    };
     let Some(path) = file_dialog(owner, false, title) else {
         return false;
     };
@@ -276,7 +284,11 @@ pub fn show_menu(hwnd: HWND, vi: bool) -> usize {
         } else {
             w!("Open _DaNop folder (last submit)")
         };
-        let flags = if has_dir { MF_STRING } else { MF_STRING | MF_GRAYED };
+        let flags = if has_dir {
+            MF_STRING
+        } else {
+            MF_STRING | MF_GRAYED
+        };
         let _ = AppendMenuW(menu, flags, CMD_SUBMITTED, dir_label);
         let (ex, im) = if vi {
             (w!("Xuất profiles…"), w!("Nhập profiles…"))

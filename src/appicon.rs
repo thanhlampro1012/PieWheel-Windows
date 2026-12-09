@@ -89,7 +89,13 @@ pub fn create(size: u32, accent: u32) -> Option<HICON> {
         std::ptr::copy_nonoverlapping(px.as_ptr(), bits as *mut u32, px.len());
         // Mask toàn 0 → Windows dùng kênh alpha của ảnh màu.
         let mask_bytes = vec![0u8; (size.div_ceil(16) * 2 * size) as usize];
-        let mask = CreateBitmap(size as i32, size as i32, 1, 1, Some(mask_bytes.as_ptr() as _));
+        let mask = CreateBitmap(
+            size as i32,
+            size as i32,
+            1,
+            1,
+            Some(mask_bytes.as_ptr() as _),
+        );
         let info = ICONINFO {
             fIcon: BOOL(1),
             hbmMask: mask,

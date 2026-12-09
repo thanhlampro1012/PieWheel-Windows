@@ -260,7 +260,11 @@ impl Overlay {
     fn paint_ruler(&self, dc: HDC) {
         let Some((a, b)) = self.ruler else { return };
         unsafe {
-            let pen = CreatePen(PS_SOLID, self.px(1.5).max(1), gdi::colorref(theme::accent()));
+            let pen = CreatePen(
+                PS_SOLID,
+                self.px(1.5).max(1),
+                gdi::colorref(theme::accent()),
+            );
             let old = SelectObject(dc, pen);
             let _ = MoveToEx(dc, a.0, a.1, None);
             let _ = LineTo(dc, b.0, b.1);

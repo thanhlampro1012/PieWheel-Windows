@@ -280,7 +280,10 @@ mod tests {
         assert_eq!(m, vec![VK_CONTROL, VK_SHIFT]);
         assert_eq!(k, VIRTUAL_KEY(b'T' as u16));
         assert_eq!(parse_keys("alt + f4").unwrap(), (vec![VK_MENU], VK_F4));
-        assert_eq!(parse_keys("Win+Shift+S").unwrap().1, VIRTUAL_KEY(b'S' as u16));
+        assert_eq!(
+            parse_keys("Win+Shift+S").unwrap().1,
+            VIRTUAL_KEY(b'S' as u16)
+        );
         assert_eq!(parse_keys("F12").unwrap(), (vec![], VK_F12));
         assert!(parse_keys("Ctrl+").is_none());
         assert!(parse_keys("Hyper+K").is_none());
@@ -333,8 +336,15 @@ mod tests {
             r#"" & calc & ""#,
             "dòng 1\nđường \"2\"",
         ] {
-            let cmd = format!("prog.exe -File s.ps1 {}", expand_args(r#""{text}""#, nasty, ""));
-            assert_eq!(argv(&cmd), vec!["prog.exe", "-File", "s.ps1", nasty], "{nasty}");
+            let cmd = format!(
+                "prog.exe -File s.ps1 {}",
+                expand_args(r#""{text}""#, nasty, "")
+            );
+            assert_eq!(
+                argv(&cmd),
+                vec!["prog.exe", "-File", "s.ps1", nasty],
+                "{nasty}"
+            );
         }
     }
 

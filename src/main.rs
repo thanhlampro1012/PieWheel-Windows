@@ -2,6 +2,9 @@
 //! Rust + Win32 + Direct2D / DirectComposition / DirectWrite.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// Clippy 1.100 trên toolchain GNU báo nhầm `thread_local!` đã có `const { … }` (macro bung
+// khác MSVC). CI (MSVC) vẫn kiểm tra lint này bình thường.
+#![cfg_attr(target_env = "gnu", allow(clippy::missing_const_for_thread_local))]
 
 mod actions;
 mod appicon;
@@ -65,9 +68,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     KillTimer, LoadCursorW, PeekMessageW, PostQuitMessage, RegisterClassExW,
     RegisterWindowMessageW, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, HTTRANSPARENT,
     HWND_TOPMOST, IDC_ARROW, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
-    WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY, WM_DPICHANGED, WM_NCHITTEST, WM_QUIT, WM_RBUTTONUP, WM_TIMER,
-    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY, WM_DPICHANGED, WM_NCHITTEST, WM_QUIT, WM_RBUTTONUP,
+    WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const TIMER_IDLE_TRIM: usize = 1;
@@ -592,6 +595,12 @@ impl App {
                 }
             }
         }
+        // Island không có phím tắt toàn máy → Ghi chú nhanh / Tắt mic mở từ cánh 6h
+        // (xếp sau hành động riêng của profile, chỉ dùng chỗ còn trống).
+        if slot == Slot::Smart && island::running() {
+            let room = 6usize.saturating_sub(items.len());
+            items.extend(subs::island_items(self.cfg.is_vi()).into_iter().take(room));
+        }
         if items.is_empty() {
             // Không có vòng phụ → không thử lại cho tới khi đổi cánh.
             self.dwell = Some((slot, Instant::now() + std::time::Duration::from_secs(3600)));
@@ -639,6 +648,17 @@ impl App {
                 }
             }
             SubmitLog => tray::open_in_notepad(&submit_pro::log_path()),
+            IslandNote | IslandMic => {
+                let c = if a == IslandNote {
+                    island::Command::QuickCapture
+                } else {
+                    island::Command::MicMute
+                };
+                self.hide_now();
+                if !island::command(self.hwnd, c) {
+                    log_line("Island không nhận lệnh (chưa chạy hoặc bản cũ)");
+                }
+            }
             Custom(i) => {
                 if let Some(act) = self
                     .cfg
@@ -747,11 +767,7 @@ impl App {
             labels,
             icons,
             chips: &chips,
-            center_label: self
-                .cfg
-                .profiles
-                .get(self.profile)
-                .map(|p| p.name.as_str()),
+            center_label: self.cfg.profiles.get(self.profile).map(|p| p.name.as_str()),
             chips_open: self.sub_open.value,
             sublabels: subs,
             pinned: self.pinned,
@@ -1070,9 +1086,15 @@ fn self_test(hwnd: HWND, preview_sub: bool) -> i32 {
         hook::set_active(hook::Source::Mouse);
         a.open(sw / 2, sh / 2);
         if preview_sub {
+            // `--preview-sub=6h` → vòng phụ cánh 6h (có chip Island nếu Island đang chạy).
+            let slot = if std::env::args().any(|x| x == "--preview-sub=6h") {
+                Slot::Smart
+            } else {
+                Slot::TextTools
+            };
             a.frozen = true;
-            a.current = Some(Slot::TextTools);
-            a.open_sub(Slot::TextTools);
+            a.current = Some(slot);
+            a.open_sub(slot);
             a.sub_current = Some(1);
         }
         ok = a.visible && a.renderer.is_some();
@@ -1091,7 +1113,7 @@ fn self_test(hwnd: HWND, preview_sub: bool) -> i32 {
 }
 
 fn main() {
-    let preview_sub = std::env::args().any(|a| a == "--preview-sub");
+    let preview_sub = std::env::args().any(|a| a.starts_with("--preview-sub"));
     let self_test_mode = preview_sub || std::env::args().any(|a| a == "--self-test");
     // Dev/smoke-test: mở thẳng overlay (không hook, không tray) — `--overlay=lens` | `--overlay=pick`.
     let dev_studio = std::env::args().any(|a| a == "--studio");

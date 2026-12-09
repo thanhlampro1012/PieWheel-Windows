@@ -8,6 +8,8 @@
 //!   trong `ms` (PieWheel đang copy/dán tạm, không để rác lịch sử Clip / Mini Preview).
 //! - Chiều Island → PieWheel: `{"v":1,"app":"DynamicIsland","kind":"snaplens"}` gửi tới cửa sổ
 //!   `PieWheelOverlay` = nút *Chụp vùng* của Island mở SnapLens (xem [`parse_request`]).
+//! - `{"v":1,"app":"PieWheel","kind":"quick_capture"|"mic_mute"}` = mở Ghi chú nhanh / tắt mic
+//!   của Island từ vòng phụ (Island không dùng phím tắt toàn máy nào).
 //! - Island xử lý xong trả về `1` (TRUE). Trả `0` / không có Island → PieWheel tự hiện
 //!   balloon ở khay hệ thống như cũ.
 //!
@@ -19,7 +21,8 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, SendMessageTimeoutW, SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_COPYDATA,
+    AllowSetForegroundWindow, FindWindowW, GetWindowThreadProcessId, SendMessageTimeoutW,
+    SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_COPYDATA,
 };
 
 pub const MAGIC: usize = 0x5057_4845; // "PWHE"
@@ -60,6 +63,54 @@ pub fn quiet_payload(ms: u32) -> String {
     .unwrap_or_default()
 }
 
+/// Lệnh PieWheel nhờ Island làm (chip trên vòng phụ).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    /// Ô Ghi chú nhanh & Hẹn giờ.
+    QuickCapture,
+    /// Tắt / bật micro toàn máy.
+    MicMute,
+}
+
+pub fn command_payload(c: Command) -> String {
+    serde_json::to_string(&Payload {
+        v: 1,
+        app: "PieWheel",
+        kind: match c {
+            Command::QuickCapture => "quick_capture",
+            Command::MicMute => "mic_mute",
+        },
+        title: "",
+        body: "",
+        ms: None,
+    })
+    .unwrap_or_default()
+}
+
+fn find_island() -> Option<HWND> {
+    let h = unsafe { FindWindowW(w!("DynamicRustNativeIsland"), PCWSTR::null()) }.ok()?;
+    (!h.0.is_null()).then_some(h)
+}
+
+/// Island có đang chạy không (để hiện chip Island trên vòng phụ).
+pub fn running() -> bool {
+    find_island().is_some()
+}
+
+/// Gửi lệnh sang Island. Cho Island quyền lên foreground (ô Ghi chú cần nhận phím).
+pub fn command(from: HWND, c: Command) -> bool {
+    if let Some(island) = find_island() {
+        let mut pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(island, Some(&mut pid));
+            if pid != 0 {
+                let _ = AllowSetForegroundWindow(pid);
+            }
+        }
+    }
+    send_json(from, &command_payload(c))
+}
+
 /// Yêu cầu từ Island gửi sang PieWheel.
 #[derive(Debug, PartialEq)]
 pub enum Request {
@@ -95,13 +146,10 @@ pub fn send(from: HWND, title: &str, body: &str, error: bool) -> bool {
 }
 
 fn send_json(from: HWND, json: &str) -> bool {
+    let Some(island) = find_island() else {
+        return false;
+    };
     unsafe {
-        let Ok(island) = FindWindowW(w!("DynamicRustNativeIsland"), PCWSTR::null()) else {
-            return false;
-        };
-        if island.0.is_null() {
-            return false;
-        }
         let cds = COPYDATASTRUCT {
             dwData: MAGIC,
             cbData: json.len() as u32,
@@ -202,6 +250,18 @@ pub fn sync_theme() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_payload_kinds() {
+        for (c, k) in [
+            (Command::QuickCapture, "quick_capture"),
+            (Command::MicMute, "mic_mute"),
+        ] {
+            let v: serde_json::Value = serde_json::from_str(&command_payload(c)).unwrap();
+            assert_eq!(v["v"], 1);
+            assert_eq!(v["kind"], k);
+        }
+    }
 
     #[test]
     fn reads_island_accent() {

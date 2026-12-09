@@ -27,6 +27,10 @@ pub enum SubAction {
     SubmitLog,
     /// Trình duyệt: copy link dạng Markdown `[tiêu đề](url)`.
     BrowserMdLink,
+    /// Dynamic Island: ô Ghi chú nhanh & Hẹn giờ.
+    IslandNote,
+    /// Dynamic Island: tắt / bật micro toàn máy.
+    IslandMic,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -85,6 +89,14 @@ pub fn items_for(slot: Slot, kind: AppKind, vi: bool) -> Vec<SubItem> {
     }
 }
 
+/// Chip của Dynamic Island, thêm vào vòng phụ cánh 6h khi Island đang chạy.
+pub fn island_items(vi: bool) -> Vec<SubItem> {
+    vec![
+        item(vi, "Ghi chú nhanh", "Quick note", SubAction::IslandNote),
+        item(vi, "Tắt/bật mic", "Mute mic", SubAction::IslandMic),
+    ]
+}
+
 /// Hành động con có cần cửa sổ đích không (để làm mờ chip khi trỏ vào desktop).
 pub fn needs_target(a: SubAction) -> bool {
     use SubAction::*;
@@ -132,6 +144,10 @@ mod tests {
                     assert!(it.label.chars().count() <= 13, "{}", it.label);
                 }
             }
+        }
+        for it in island_items(true).into_iter().chain(island_items(false)) {
+            assert!(it.label.chars().count() <= 13, "{}", it.label);
+            assert!(!needs_target(it.action));
         }
         assert!(needs_target(SubAction::Maximize));
         assert!(!needs_target(SubAction::Magnifier));

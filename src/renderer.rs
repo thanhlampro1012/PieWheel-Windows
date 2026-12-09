@@ -501,7 +501,9 @@ impl Renderer {
                 let stroke = if pinned_ring {
                     theme::accent().with_alpha(op)
                 } else {
-                    theme::BORDER.mix(theme::accent(), h.min(1.0)).with_alpha(op)
+                    theme::BORDER
+                        .mix(theme::accent(), h.min(1.0))
+                        .with_alpha(op)
                 };
                 self.set(stroke);
                 let sw = if pinned_ring {

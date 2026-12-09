@@ -255,7 +255,11 @@ fn click(b: Btn) {
     if let Some((img, at)) = pin_img {
         if pin::show(&img, at) {
             crate::island::event(
-                if vi { "Đã ghim ảnh tham chiếu" } else { "Reference image pinned" },
+                if vi {
+                    "Đã ghim ảnh tham chiếu"
+                } else {
+                    "Reference image pinned"
+                },
                 "",
             );
         }

@@ -37,7 +37,7 @@ Bấm nhanh `CapsLock` vẫn bật/tắt chữ HOA như bình thường. Trong S
 | **2h** | **SnapLens**: khoanh vùng → OCR (offline, Windows OCR), đọc QR, *Ghim ảnh* nổi trên màn hình, bóc bảng → Markdown/CSV | Ghim vùng · Kính lúp |
 | **3h / 9h** | Chia cửa sổ nửa phải / trái (hất lặp lại → 1/4 màn hình, sang màn hình phụ) | Phóng to · Thu nhỏ |
 | **10h** | **Text Tools** cho chữ đang bôi đen: Dán thuần · HOA/thường · Bỏ dấu · Format JSON | Chọn thẳng từng chế độ |
-| **6h** | Theo app: **Explorer** → Nộp bài 1 chạm · **Trình duyệt** → Copy link tab · **VS Code** → Format · App khác → Kính lúp soi màu + thước đo px | Copy path · Terminal · Link Markdown · Command Palette… |
+| **6h** | Theo app: **Explorer** → Nộp bài 1 chạm · **Trình duyệt** → Copy link tab · **VS Code** → Format · App khác → Kính lúp soi màu + thước đo px | Copy path · Terminal · Link Markdown · Command Palette… (+ Ghi chú nhanh · Tắt/bật mic khi có Island) |
 
 ## Nộp bài 1 chạm (cho sinh viên)
 
@@ -77,6 +77,7 @@ Nếu đang chạy [Dynamic-Island-Windows](https://github.com/thanhlampro1012/D
 | Thông báo kết quả (nộp bài, OCR, ghim ảnh…) | Hiện trên HUD của Island; Island ẩn thì PieWheel hiện balloon ở khay |
 | Chụp vùng màn hình | SnapLens của PieWheel; nút *Chụp vùng* trên Island cũng mở SnapLens |
 | Lịch sử clipboard | Island; Text Tools báo Island bỏ qua clipboard tạm để lịch sử không bị rác |
+| Ghi chú nhanh & Hẹn giờ, Tắt/bật mic | Island; mở bằng chip trên vòng phụ cánh 6h của PieWheel (Island không chiếm phím tắt toàn máy nào) |
 | Màu nhấn & font | Island Studio; PieWheel tự đọc theo, kể cả icon khay |
 
 ## Cài đặt & cấu hình
@@ -93,7 +94,7 @@ cargo clippy --all-targets -- -D warnings
 cargo build --release
 ```
 
-File chạy: `target\release\piewheel.exe`. Các cờ dev: `--self-test`, `--preview-sub`, `--studio`, `--overlay=lens`.
+File chạy: `target\release\piewheel.exe`. Các cờ dev: `--self-test`, `--preview-sub` (`--preview-sub=6h`), `--studio`, `--overlay=lens`.
 
 ## Giấy phép
 

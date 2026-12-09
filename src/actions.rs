@@ -348,7 +348,11 @@ pub fn spawn_custom(
                 };
                 // ShellExecute trả về > 32 khi thành công.
                 if r.0 as isize <= 32 {
-                    fail(format!("{}: {}", tr(vi, "Không mở được", "Couldn't open"), act.value));
+                    fail(format!(
+                        "{}: {}",
+                        tr(vi, "Không mở được", "Couldn't open"),
+                        act.value
+                    ));
                 }
             }
             "run" => {

@@ -92,7 +92,11 @@ impl UiFont {
             } else {
                 family.to_string()
             },
-            scale: if scale.is_finite() { scale.clamp(0.85, 1.2) } else { 1.0 },
+            scale: if scale.is_finite() {
+                scale.clamp(0.85, 1.2)
+            } else {
+                1.0
+            },
             weight: weight.clamp(400, 700),
         }
     }
@@ -127,7 +131,9 @@ pub fn set_ui_font(f: UiFont) -> bool {
 /// `"#539bf5"` / `"539BF5"` → 0x539bf5.
 pub fn parse_hex(s: &str) -> Option<u32> {
     let h = s.trim().trim_start_matches('#');
-    (h.len() == 6).then(|| u32::from_str_radix(h, 16).ok()).flatten()
+    (h.len() == 6)
+        .then(|| u32::from_str_radix(h, 16).ok())
+        .flatten()
 }
 pub const DANGER: Rgba = Rgba::hex(0xe5534b, 1.0);
 
