@@ -1,0 +1,567 @@
+//! Renderer Direct2D vẽ lên swap chain DirectComposition (cửa sổ trong suốt, không viền).
+//! Khởi tạo D3D11 → D2D → DXGI swap chain → DComp theo pattern đã kiểm chứng của Dynamic-Island-Windows.
+
+use crate::geometry::{self, Slot, DEAD_ZONE, INNER_R, OUTER_R, WINDOW_DIP};
+use crate::theme::{self, Rgba};
+use windows::core::{w, Interface, PCWSTR};
+use windows::Foundation::Numerics::Matrix3x2;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
+    D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_F,
+};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1CreateDevice, ID2D1Bitmap1, ID2D1DeviceContext, ID2D1Factory1, ID2D1PathGeometry1,
+    ID2D1RadialGradientBrush, ID2D1SolidColorBrush, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL,
+    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
+    D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
+    D2D1_COLOR_SPACE_SRGB, D2D1_CREATION_PROPERTIES, D2D1_DEBUG_LEVEL_NONE,
+    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
+    D2D1_EXTEND_MODE_CLAMP, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+    D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1_THREADING_MODE_SINGLE_THREADED,
+};
+use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
+};
+use windows::Win32::Graphics::DirectComposition::{
+    DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
+    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_WORD_WRAPPING_NO_WRAP,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
+};
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory2, IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
+    DXGI_CREATE_FACTORY_FLAGS, DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
+    DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
+};
+
+/// Trạng thái cần vẽ cho 1 khung hình (renderer không giữ logic).
+pub struct WheelView<'a> {
+    /// Hệ số phóng to tổng thể (lò xo mở).
+    pub scale: f32,
+    /// Độ đậm tổng thể 0..1.
+    pub opacity: f32,
+    /// Mức highlight từng cánh 0..1 (theo thứ tự `Slot::ALL`).
+    pub hover: [f32; 6],
+    /// Mức highlight vùng tâm (Hủy) 0..1.
+    pub center_hover: f32,
+    /// Nhãn từng cánh.
+    pub labels: [&'a str; 6],
+    /// Dòng phụ dưới nhãn (vd "75%", "Sắp có").
+    pub sublabels: [Option<&'a str>; 6],
+    /// Cánh 12h đang ở trạng thái đã ghim (vẽ viền accent).
+    pub pinned: bool,
+    /// Cánh nào đang dùng được trong ngữ cảnh hiện tại.
+    pub available: [bool; 6],
+}
+
+pub struct Renderer {
+    _d3d: ID3D11Device,
+    _factory: ID2D1Factory1,
+    dc: ID2D1DeviceContext,
+    swap_chain: IDXGISwapChain1,
+    _dcomp: (
+        IDCompositionDevice,
+        IDCompositionTarget,
+        IDCompositionVisual,
+    ),
+    brush: ID2D1SolidColorBrush,
+    shadow: ID2D1RadialGradientBrush,
+    sectors: Vec<ID2D1PathGeometry1>,
+    fmt_icon: IDWriteTextFormat,
+    fmt_label: IDWriteTextFormat,
+    fmt_sub: IDWriteTextFormat,
+    pub phys: u32,
+    pub dpi: f32,
+    pub device_lost: bool,
+}
+
+fn color(c: Rgba) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: c.r,
+        g: c.g,
+        b: c.b,
+        a: c.a,
+    }
+}
+
+fn pt(p: (f32, f32)) -> D2D_POINT_2F {
+    D2D_POINT_2F { x: p.0, y: p.1 }
+}
+
+fn text_format(
+    dw: &IDWriteFactory,
+    family: PCWSTR,
+    size: f32,
+    weight: i32,
+) -> Result<IDWriteTextFormat, String> {
+    unsafe {
+        let f = dw
+            .CreateTextFormat(
+                family,
+                None,
+                DWRITE_FONT_WEIGHT(weight),
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                size,
+                w!("vi-VN"),
+            )
+            .map_err(|e| format!("CreateTextFormat: {e}"))?;
+        let _ = f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        // Chữ dài quá ô → cắt bằng dấu "…".
+        if let Ok(sign) = dw.CreateEllipsisTrimmingSign(&f) {
+            let trim = DWRITE_TRIMMING {
+                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                delimiter: 0,
+                delimiterCount: 0,
+            };
+            let _ = f.SetTrimming(&trim, &sign);
+        }
+        Ok(f)
+    }
+}
+
+/// Dựng hình quạt vành khuyên cho 1 cánh quanh gốc (0, 0), đơn vị DIP.
+fn build_sector(factory: &ID2D1Factory1, slot: Slot) -> Result<ID2D1PathGeometry1, String> {
+    const GAP_DEG: f32 = 1.4;
+    let (a0, a1) = slot.span();
+    // Khe hở hẹp dần về phía tâm trông tự nhiên hơn: bù góc lớn hơn ở vòng trong.
+    let (o0, o1) = (a0 + GAP_DEG, a1 - GAP_DEG);
+    let inner_gap = GAP_DEG * OUTER_R / INNER_R;
+    let (i0, i1) = (a0 + inner_gap, a1 - inner_gap);
+    unsafe {
+        let geo = factory
+            .CreatePathGeometry()
+            .map_err(|e| format!("CreatePathGeometry: {e}"))?;
+        let sink = geo.Open().map_err(|e| format!("Geometry Open: {e}"))?;
+        sink.BeginFigure(
+            pt(geometry::polar(0.0, 0.0, OUTER_R, o0)),
+            D2D1_FIGURE_BEGIN_FILLED,
+        );
+        sink.AddArc(&D2D1_ARC_SEGMENT {
+            point: pt(geometry::polar(0.0, 0.0, OUTER_R, o1)),
+            size: D2D_SIZE_F {
+                width: OUTER_R,
+                height: OUTER_R,
+            },
+            rotationAngle: 0.0,
+            sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+            arcSize: D2D1_ARC_SIZE_SMALL,
+        });
+        sink.AddLine(pt(geometry::polar(0.0, 0.0, INNER_R, i1)));
+        sink.AddArc(&D2D1_ARC_SEGMENT {
+            point: pt(geometry::polar(0.0, 0.0, INNER_R, i0)),
+            size: D2D_SIZE_F {
+                width: INNER_R,
+                height: INNER_R,
+            },
+            rotationAngle: 0.0,
+            sweepDirection: D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+            arcSize: D2D1_ARC_SIZE_SMALL,
+        });
+        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        sink.Close().map_err(|e| format!("Sink Close: {e}"))?;
+        Ok(geo)
+    }
+}
+
+impl Renderer {
+    pub fn new(hwnd: HWND, phys: u32, dpi: f32) -> Result<Self, String> {
+        unsafe {
+            let mut d3d = None;
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                None,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut d3d),
+                None,
+                None,
+            )
+            .map_err(|e| format!("D3D11CreateDevice: {e}"))?;
+            let d3d = d3d.ok_or("Không có D3D11 device")?;
+            let dxgi: IDXGIDevice = d3d.cast().map_err(|e| format!("IDXGIDevice: {e}"))?;
+
+            let d2d = D2D1CreateDevice(
+                &dxgi,
+                Some(&D2D1_CREATION_PROPERTIES {
+                    threadingMode: D2D1_THREADING_MODE_SINGLE_THREADED,
+                    debugLevel: D2D1_DEBUG_LEVEL_NONE,
+                    options: D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
+                }),
+            )
+            .map_err(|e| format!("D2D1CreateDevice: {e}"))?;
+            let factory: ID2D1Factory1 = d2d
+                .GetFactory()
+                .map_err(|e| format!("GetFactory: {e}"))?
+                .cast()
+                .map_err(|e| format!("ID2D1Factory1: {e}"))?;
+            let dc = d2d
+                .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)
+                .map_err(|e| format!("CreateDeviceContext: {e}"))?;
+
+            let dxgi_factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))
+                .map_err(|e| format!("CreateDXGIFactory2: {e}"))?;
+            let desc = DXGI_SWAP_CHAIN_DESC1 {
+                Width: phys.max(64),
+                Height: phys.max(64),
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                Stereo: false.into(),
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 2,
+                Scaling: DXGI_SCALING_STRETCH,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+                Flags: 0,
+            };
+            let swap_chain = dxgi_factory
+                .CreateSwapChainForComposition(&d3d, &desc, None)
+                .map_err(|e| format!("CreateSwapChainForComposition: {e}"))?;
+
+            let dcomp: IDCompositionDevice =
+                DCompositionCreateDevice(&dxgi).map_err(|e| format!("DComp device: {e}"))?;
+            let target = dcomp
+                .CreateTargetForHwnd(hwnd, true)
+                .map_err(|e| format!("CreateTargetForHwnd: {e}"))?;
+            let visual = dcomp
+                .CreateVisual()
+                .map_err(|e| format!("CreateVisual: {e}"))?;
+            visual
+                .SetContent(&swap_chain)
+                .map_err(|e| format!("SetContent: {e}"))?;
+            target
+                .SetRoot(&visual)
+                .map_err(|e| format!("SetRoot: {e}"))?;
+            dcomp.Commit().map_err(|e| format!("DComp Commit: {e}"))?;
+
+            let brush = dc
+                .CreateSolidColorBrush(&color(theme::FG), None)
+                .map_err(|e| format!("SolidBrush: {e}"))?;
+            let stops = [
+                D2D1_GRADIENT_STOP {
+                    position: 0.78,
+                    color: color(Rgba::hex(0x000000, 0.42)),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: color(Rgba::hex(0x000000, 0.0)),
+                },
+            ];
+            let stop_col = dc
+                .CreateGradientStopCollection(
+                    &stops,
+                    D2D1_COLOR_SPACE_SRGB,
+                    D2D1_COLOR_SPACE_SRGB,
+                    D2D1_BUFFER_PRECISION_8BPC_UNORM,
+                    D2D1_EXTEND_MODE_CLAMP,
+                    D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
+                )
+                .map_err(|e| format!("GradientStops: {e}"))?;
+            let shadow_r = OUTER_R + 22.0;
+            let shadow = dc
+                .CreateRadialGradientBrush(
+                    &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                        center: pt((0.0, 4.0)),
+                        gradientOriginOffset: pt((0.0, 0.0)),
+                        radiusX: shadow_r,
+                        radiusY: shadow_r,
+                    },
+                    None,
+                    &stop_col,
+                )
+                .map_err(|e| format!("RadialBrush: {e}"))?;
+
+            let sectors = Slot::ALL
+                .iter()
+                .map(|s| build_sector(&factory, *s))
+                .collect::<Result<Vec<_>, _>>()?;
+
+            let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
+                .map_err(|e| format!("DWriteCreateFactory: {e}"))?;
+            let fmt_icon = text_format(&dw, w!("Segoe MDL2 Assets"), 19.0, 400)?;
+            let fmt_label = text_format(&dw, w!("Segoe UI Variable Text"), 11.5, 600)
+                .or_else(|_| text_format(&dw, w!("Segoe UI"), 11.5, 600))?;
+            let fmt_sub = text_format(&dw, w!("Segoe UI"), 10.0, 400)?;
+
+            let mut r = Self {
+                _d3d: d3d,
+                _factory: factory,
+                dc,
+                swap_chain,
+                _dcomp: (dcomp, target, visual),
+                brush,
+                shadow,
+                sectors,
+                fmt_icon,
+                fmt_label,
+                fmt_sub,
+                phys: phys.max(64),
+                dpi,
+                device_lost: false,
+            };
+            r.bind_target()?;
+            Ok(r)
+        }
+    }
+
+    fn bind_target(&mut self) -> Result<(), String> {
+        unsafe {
+            let surface: IDXGISurface = self
+                .swap_chain
+                .GetBuffer(0)
+                .map_err(|e| format!("GetBuffer: {e}"))?;
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: self.dpi,
+                dpiY: self.dpi,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                ..Default::default()
+            };
+            let target: ID2D1Bitmap1 = self
+                .dc
+                .CreateBitmapFromDxgiSurface(&surface, Some(&props))
+                .map_err(|e| format!("CreateBitmapFromDxgiSurface: {e}"))?;
+            self.dc.SetTarget(&target);
+            self.dc.SetDpi(self.dpi, self.dpi);
+            Ok(())
+        }
+    }
+
+    /// Đổi kích thước swap chain khi DPI màn hình thay đổi.
+    pub fn resize(&mut self, phys: u32, dpi: f32) {
+        let phys = phys.max(64);
+        if phys == self.phys && (dpi - self.dpi).abs() < 0.1 {
+            return;
+        }
+        self.phys = phys;
+        self.dpi = dpi;
+        unsafe {
+            self.dc.SetTarget(None);
+            if self
+                .swap_chain
+                .ResizeBuffers(
+                    2,
+                    phys,
+                    phys,
+                    DXGI_FORMAT_B8G8R8A8_UNORM,
+                    Default::default(),
+                )
+                .is_ok()
+            {
+                if self.bind_target().is_err() {
+                    self.device_lost = true;
+                }
+            } else {
+                self.device_lost = true;
+            }
+        }
+    }
+
+    fn set(&self, c: Rgba) {
+        unsafe { self.brush.SetColor(&color(c)) };
+    }
+
+    fn set_transform(&self, s: f32, tx: f32, ty: f32) {
+        let m = Matrix3x2 {
+            M11: s,
+            M12: 0.0,
+            M21: 0.0,
+            M22: s,
+            M31: tx,
+            M32: ty,
+        };
+        unsafe { self.dc.SetTransform(&m) };
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn text(&self, s: &str, fmt: &IDWriteTextFormat, cx: f32, cy: f32, w: f32, h: f32, c: Rgba) {
+        if s.is_empty() || c.a <= 0.002 {
+            return;
+        }
+        let wide: Vec<u16> = s.encode_utf16().collect();
+        self.set(c);
+        let rect = D2D_RECT_F {
+            left: cx - w / 2.0,
+            top: cy - h / 2.0,
+            right: cx + w / 2.0,
+            bottom: cy + h / 2.0,
+        };
+        unsafe {
+            self.dc.DrawText(
+                &wide,
+                fmt,
+                &rect,
+                &self.brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+    }
+
+    /// Vẽ trọn 1 khung hình vòng tròn và present.
+    pub fn draw(&mut self, v: &WheelView) {
+        let c = WINDOW_DIP / 2.0;
+        let op = v.opacity.clamp(0.0, 1.0);
+        let s = v.scale.max(0.01);
+        unsafe {
+            self.dc.BeginDraw();
+            self.dc
+                .SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            self.dc.Clear(Some(&color(Rgba::hex(0, 0.0))));
+
+            // Bóng đổ mềm.
+            self.set_transform(s, c, c);
+            self.shadow.SetOpacity(op);
+            let sr = OUTER_R + 22.0;
+            self.dc.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: pt((0.0, 4.0)),
+                    radiusX: sr,
+                    radiusY: sr,
+                },
+                &self.shadow,
+            );
+
+            // 6 cánh.
+            for (i, slot) in Slot::ALL.iter().enumerate() {
+                let h = v.hover[i].clamp(0.0, 1.2);
+                let push = 7.0 * h;
+                let (dx, dy) = geometry::polar(0.0, 0.0, push, slot.angle());
+                self.set_transform(s, c + dx * s, c + dy * s);
+                let geo = &self.sectors[i];
+                let avail = v.available[i];
+
+                let base = theme::CARD.with_alpha(0.95 * op);
+                let fill = base.mix(Rgba::hex(0x2f4a6e, 0.97 * op), h.min(1.0));
+                self.set(fill);
+                self.dc.FillGeometry(geo, &self.brush, None);
+
+                let pinned_ring = *slot == Slot::Pin && v.pinned;
+                let stroke = if pinned_ring {
+                    theme::ACCENT.with_alpha(op)
+                } else {
+                    theme::BORDER.mix(theme::ACCENT, h.min(1.0)).with_alpha(op)
+                };
+                self.set(stroke);
+                let sw = if pinned_ring {
+                    1.8
+                } else {
+                    1.0 + 0.6 * h.min(1.0)
+                };
+                self.dc.DrawGeometry(geo, &self.brush, sw, None);
+
+                // Icon + nhãn tại tâm cánh.
+                let mid_r = (INNER_R + OUTER_R) / 2.0 + 4.0;
+                let (ix, iy) = geometry::polar(0.0, 0.0, mid_r, slot.angle());
+                let fg = if avail {
+                    theme::FG.mix(Rgba::hex(0xffffff, 1.0), h.min(1.0) * 0.6)
+                } else {
+                    theme::FG_MUTED
+                };
+                let icon_c = if avail && (h > 0.05 || pinned_ring) {
+                    theme::ACCENT.mix(fg, 0.25)
+                } else {
+                    fg
+                };
+                self.text(
+                    theme::slot_icon(*slot),
+                    &self.fmt_icon,
+                    ix,
+                    iy - 13.0,
+                    30.0,
+                    24.0,
+                    icon_c.with_alpha(op),
+                );
+                self.text(
+                    v.labels[i],
+                    &self.fmt_label,
+                    ix,
+                    iy + 6.0,
+                    74.0,
+                    16.0,
+                    fg.with_alpha(op),
+                );
+                if let Some(sub) = v.sublabels[i] {
+                    self.text(
+                        sub,
+                        &self.fmt_sub,
+                        ix,
+                        iy + 20.0,
+                        70.0,
+                        14.0,
+                        theme::FG_MUTED.with_alpha(op),
+                    );
+                }
+            }
+
+            // Nút tâm (Hủy).
+            self.set_transform(s, c, c);
+            let ch = v.center_hover.clamp(0.0, 1.0);
+            let cr = DEAD_ZONE - 4.0;
+            let ell = D2D1_ELLIPSE {
+                point: pt((0.0, 0.0)),
+                radiusX: cr,
+                radiusY: cr,
+            };
+            self.set(
+                theme::BG
+                    .mix(Rgba::hex(0x3c2a2c, 1.0), ch)
+                    .with_alpha(0.97 * op),
+            );
+            self.dc.FillEllipse(&ell, &self.brush);
+            self.set(theme::BORDER.mix(theme::DANGER, ch).with_alpha(op));
+            self.dc.DrawEllipse(&ell, &self.brush, 1.0, None);
+            self.text(
+                theme::CANCEL_ICON,
+                &self.fmt_icon,
+                0.0,
+                0.0,
+                30.0,
+                30.0,
+                theme::FG_MUTED.mix(theme::DANGER, ch).with_alpha(op),
+            );
+
+            self.set_transform(1.0, 0.0, 0.0);
+            if self.dc.EndDraw(None, None).is_err() {
+                self.device_lost = true;
+                return;
+            }
+            let hr = self.swap_chain.Present(1, DXGI_PRESENT(0));
+            if hr.is_err() {
+                self.device_lost = true;
+            }
+        }
+    }
+
+    /// Xoá trắng swap chain (trong suốt) trước khi ẩn, tránh nháy khung cũ ở lần hiện sau.
+    pub fn clear(&mut self) {
+        unsafe {
+            self.dc.BeginDraw();
+            self.dc.Clear(Some(&color(Rgba::hex(0, 0.0))));
+            let _ = self.dc.EndDraw(None, None);
+            let _ = self.swap_chain.Present(0, DXGI_PRESENT(0));
+        }
+    }
+}

@@ -1,0 +1,846 @@
+//! PieWheel — Radial menu kính mờ bung tại con trỏ chuột (Giữ → Hất → Thả).
+//! Rust + Win32 + Direct2D / DirectComposition / DirectWrite.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod actions;
+mod caps;
+mod capture;
+mod card;
+mod clipboard;
+mod config;
+mod explorer;
+mod gdi;
+mod geometry;
+mod hook;
+mod layout;
+mod ocr;
+mod overlay;
+mod qr;
+mod renderer;
+mod spring;
+mod submit;
+mod textops;
+mod theme;
+mod tray;
+mod window_ops;
+mod zipstore;
+
+use config::AppConfig;
+use geometry::{Slot, OUTER_R, WINDOW_DIP};
+use renderer::{Renderer, WheelView};
+use spring::Spring;
+use std::cell::RefCell;
+use std::io::Write as _;
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+use textops::TextMode;
+use windows::core::w;
+use windows::Win32::Foundation::{
+    GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
+};
+use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::ProcessStatus::K32EmptyWorkingSet;
+use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess};
+use windows::Win32::UI::HiDpi::{
+    GetDpiForMonitor, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    MDT_EFFECTIVE_DPI,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
+    KillTimer, LoadCursorW, PeekMessageW, PostQuitMessage, RegisterClassExW,
+    RegisterWindowMessageW, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, HTTRANSPARENT,
+    HWND_TOPMOST, IDC_ARROW, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
+    WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED, WM_NCHITTEST, WM_QUIT, WM_RBUTTONUP, WM_TIMER,
+    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
+};
+
+const TIMER_IDLE_TRIM: usize = 1;
+const TIMER_CAPS_HOLD: usize = 2;
+/// Chế độ dev `--overlay=...`: tự thoát khi overlay + thẻ kết quả đã đóng.
+const TIMER_DEV_EXIT: usize = 3;
+/// Thả trong khoảng này (ms) mà chưa hất → chế độ chạm nhanh.
+const TAP_MS: u64 = 300;
+/// Sau khi ẩn bao lâu thì giải phóng GPU device + trim RAM (ms).
+const IDLE_TRIM_MS: u32 = 20_000;
+
+fn log_line(msg: &str) {
+    let dir = config::app_data_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("piewheel.log");
+    // Giới hạn log 256 KB.
+    if std::fs::metadata(&path)
+        .map(|m| m.len() > 262_144)
+        .unwrap_or(false)
+    {
+        let _ = std::fs::remove_file(&path);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(f, "[{secs}] {msg}");
+    }
+}
+
+/// Hẹn giải phóng RAM (sau khi đóng overlay / thẻ kết quả).
+pub(crate) fn schedule_idle_trim() {
+    let main = actions::main_hwnd();
+    if main != 0 {
+        unsafe {
+            SetTimer(HWND(main as *mut _), TIMER_IDLE_TRIM, IDLE_TRIM_MS, None);
+        }
+    }
+}
+
+fn trim_working_set() {
+    unsafe {
+        let _ = K32EmptyWorkingSet(GetCurrentProcess());
+    }
+}
+
+fn config_mtime() -> Option<std::time::SystemTime> {
+    std::fs::metadata(config::config_file_path())
+        .and_then(|m| m.modified())
+        .ok()
+}
+
+fn apply_hook_config(cfg: &AppConfig) {
+    hook::CFG_CAPS.store(cfg.trigger_caps_lock, Ordering::Relaxed);
+    hook::CFG_ALT_RIGHT.store(cfg.trigger_alt_right_click, Ordering::Relaxed);
+    hook::CFG_ALT_Q.store(cfg.trigger_alt_q, Ordering::Relaxed);
+    hook::CFG_FULLSCREEN_GUARD.store(cfg.fullscreen_guard, Ordering::Relaxed);
+}
+
+struct App {
+    hwnd: HWND,
+    cfg: AppConfig,
+    renderer: Option<Renderer>,
+    visible: bool,
+    closing: bool,
+    /// Tâm vòng tròn (pixel vật lý trên màn hình).
+    center: (i32, i32),
+    dpi: f32,
+    target: Option<HWND>,
+    scale: Spring,
+    opacity: Spring,
+    hover: [Spring; 6],
+    center_hover: Spring,
+    current: Option<Slot>,
+    pinned: bool,
+    target_opacity: u8,
+    pin_sub: String,
+    last_frame: Instant,
+    opened_at: Instant,
+    sticky: bool,
+    taskbar_created: u32,
+    /// Cửa sổ đích là File Explorer → cánh 6h thành "Nộp bài".
+    target_is_explorer: bool,
+    smart_sub: String,
+    text_sub: String,
+    /// Thời điểm sửa config.json lần cuối (để tự nạp lại khi người dùng sửa bằng Notepad).
+    cfg_mtime: Option<std::time::SystemTime>,
+}
+
+impl App {
+    fn new(hwnd: HWND, cfg: AppConfig) -> Self {
+        let hover_spring = Spring::new(0.0, 520.0, 30.0);
+        Self {
+            hwnd,
+            cfg,
+            renderer: None,
+            visible: false,
+            closing: false,
+            center: (0, 0),
+            dpi: 96.0,
+            target: None,
+            scale: Spring::new(0.0, 420.0, 24.0),
+            opacity: Spring::new(0.0, 600.0, 46.0),
+            hover: [hover_spring; 6],
+            center_hover: hover_spring,
+            current: None,
+            pinned: false,
+            target_opacity: 100,
+            pin_sub: String::new(),
+            last_frame: Instant::now(),
+            opened_at: Instant::now(),
+            sticky: false,
+            taskbar_created: 0,
+            target_is_explorer: false,
+            smart_sub: String::new(),
+            text_sub: String::new(),
+            cfg_mtime: config_mtime(),
+        }
+    }
+
+    fn k(&self) -> f32 {
+        self.dpi / 96.0
+    }
+
+    fn phys_size(&self) -> i32 {
+        (WINDOW_DIP * self.k()).ceil() as i32
+    }
+
+    fn ensure_renderer(&mut self) -> Result<(), String> {
+        let phys = self.phys_size() as u32;
+        match self.renderer.as_mut() {
+            Some(r) if !r.device_lost => {
+                r.resize(phys, self.dpi);
+                Ok(())
+            }
+            _ => {
+                self.renderer = None;
+                self.renderer = Some(Renderer::new(self.hwnd, phys, self.dpi)?);
+                Ok(())
+            }
+        }
+    }
+
+    fn refresh_pin_sub(&mut self) {
+        self.pin_sub = format!("{}%", self.target_opacity);
+    }
+
+    fn text_mode(&self) -> TextMode {
+        TextMode::from_index(self.cfg.text_mode)
+    }
+
+    fn refresh_text_sub(&mut self) {
+        self.text_sub = format!("‹ {} ›", self.text_mode().label(self.cfg.is_vi()));
+    }
+
+    /// Nạp lại config.json nếu người dùng vừa sửa.
+    fn maybe_reload_config(&mut self) {
+        let m = config_mtime();
+        if m != self.cfg_mtime {
+            self.cfg_mtime = m;
+            self.cfg = config::load_config();
+            apply_hook_config(&self.cfg);
+        }
+    }
+
+    fn open(&mut self, x: i32, y: i32) {
+        unsafe {
+            let _ = KillTimer(self.hwnd, TIMER_IDLE_TRIM);
+        }
+        self.maybe_reload_config();
+        self.target = window_ops::target_at(x, y, self.hwnd);
+        self.pinned = self.target.map(window_ops::is_topmost).unwrap_or(false);
+        self.target_opacity = self.target.map(window_ops::opacity_percent).unwrap_or(100);
+        self.refresh_pin_sub();
+        self.refresh_text_sub();
+        self.target_is_explorer = self.target.map(explorer::is_explorer).unwrap_or(false);
+        let vi = self.cfg.is_vi();
+        self.smart_sub = if self.target_is_explorer {
+            actions::submit_preview(&self.cfg).unwrap_or_else(|| {
+                if vi {
+                    "Chưa cài MSSV"
+                } else {
+                    "Set ID first"
+                }
+                .to_string()
+            })
+        } else {
+            "HEX · px".to_string()
+        };
+
+        let mon = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
+        let (mut dx, mut dy) = (96u32, 96u32);
+        unsafe {
+            if GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy).is_err() {
+                dx = 96;
+            }
+        }
+        self.dpi = dx.max(96) as f32;
+
+        // Kẹp tâm vào trong màn hình để vòng tròn không bị cắt ở mép.
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let margin = ((OUTER_R + 10.0) * self.k()) as i32;
+        let (mut cx, mut cy) = (x, y);
+        if unsafe { GetMonitorInfoW(mon, &mut mi) }.as_bool() {
+            let m = mi.rcMonitor;
+            if m.right - m.left > 2 * margin && m.bottom - m.top > 2 * margin {
+                cx = cx.clamp(m.left + margin, m.right - margin);
+                cy = cy.clamp(m.top + margin, m.bottom - margin);
+            }
+        }
+        self.center = (cx, cy);
+
+        if let Err(e) = self.ensure_renderer() {
+            log_line(&format!("Không tạo được renderer: {e}"));
+            hook::set_inactive();
+            return;
+        }
+
+        self.closing = false;
+        self.sticky = false;
+        self.opened_at = Instant::now();
+        self.current = None;
+        self.scale.snap_to(0.82);
+        self.scale.target = 1.0;
+        self.opacity.snap_to(0.0);
+        self.opacity.target = 1.0;
+        for h in &mut self.hover {
+            h.snap_to(0.0);
+        }
+        self.center_hover.snap_to(0.0);
+
+        // Vẽ khung đầu (trong suốt) trước khi hiện để không nháy nội dung cũ.
+        self.last_frame = Instant::now();
+        self.render_frame();
+        let size = self.phys_size();
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd,
+                HWND_TOPMOST,
+                cx - size / 2,
+                cy - size / 2,
+                size,
+                size,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+        self.visible = true;
+    }
+
+    fn begin_close(&mut self) {
+        hook::set_inactive();
+        hook::caps_wheel_closed();
+        self.closing = true;
+        self.opacity.target = 0.0;
+        self.scale.target = 0.9;
+    }
+
+    fn hide_now(&mut self) {
+        if let Some(r) = self.renderer.as_mut() {
+            r.clear();
+        }
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+            SetTimer(self.hwnd, TIMER_IDLE_TRIM, IDLE_TRIM_MS, None);
+        }
+        self.visible = false;
+        self.closing = false;
+        self.target = None;
+    }
+
+    fn release(&mut self) {
+        if !self.visible || self.closing {
+            hook::set_inactive();
+            return;
+        }
+        self.update_hover();
+        let chosen = self.current;
+        // Thả quá nhanh khi chưa hất (touchpad chạm 2 ngón, bấm nhanh Alt+Q)
+        // → giữ vòng tròn mở, rê chuột tới cánh rồi click trái để chọn.
+        // (Giữ CapsLock thì không cần: thả ở tâm = hủy.)
+        if !self.sticky
+            && hook::source() != hook::Source::Caps as u8
+            && chosen.is_none()
+            && self.opened_at.elapsed() < std::time::Duration::from_millis(TAP_MS)
+        {
+            self.sticky = true;
+            hook::set_sticky();
+            return;
+        }
+        self.begin_close();
+        let Some(slot) = chosen else { return };
+        let main = self.hwnd.0 as isize;
+        // SnapLens / kính lúp: ẩn vòng tròn ngay (không chờ hiệu ứng mờ dần) để nó không
+        // lọt vào ảnh chụp màn hình, rồi mở overlay khoanh vùng.
+        let lens_mode = match slot {
+            Slot::SnapLens => Some(overlay::Mode::Lens),
+            Slot::Smart if !self.target_is_explorer => Some(overlay::Mode::Pick),
+            _ => None,
+        };
+        if let Some(mode) = lens_mode {
+            self.hide_now();
+            unsafe {
+                let _ = DwmFlush();
+            }
+            if let Err(e) = overlay::start(mode, self.cfg.is_vi()) {
+                log_line(&format!("SnapLens: {e}"));
+            }
+            return;
+        }
+        // Cánh không cần cửa sổ đích.
+        if slot == Slot::TextTools {
+            actions::spawn_text(main, self.text_mode(), self.cfg.is_vi());
+            return;
+        }
+        let Some(target) = self.target.filter(|t| window_ops::is_valid(*t)) else {
+            return;
+        };
+        match slot {
+            Slot::Pin => {
+                self.pinned = window_ops::toggle_pin(target);
+            }
+            Slot::SnapLeft => window_ops::snap(target, layout::Side::Left),
+            Slot::SnapRight => window_ops::snap(target, layout::Side::Right),
+            Slot::Smart if self.target_is_explorer => {
+                actions::spawn_submit(main, target.0 as isize, self.cfg.clone());
+            }
+            _ => {}
+        }
+    }
+
+    fn wheel(&mut self, delta: i16) {
+        if !self.visible || self.closing {
+            return;
+        }
+        if self.current == Some(Slot::TextTools) {
+            // Cuộn trên cánh 10h → đổi chế độ Text Tools.
+            let n = TextMode::ALL.len();
+            let cur = self.text_mode().index();
+            self.cfg.text_mode = if delta > 0 {
+                (cur + n - 1) % n
+            } else {
+                (cur + 1) % n
+            };
+            self.refresh_text_sub();
+            let _ = config::save_config(&self.cfg);
+            self.cfg_mtime = config_mtime();
+            self.hover[Slot::TextTools.index()].velocity += 6.0;
+            return;
+        }
+        if self.current != Some(Slot::Pin) {
+            return;
+        }
+        let Some(target) = self.target else {
+            return;
+        };
+        let steps = if delta > 0 { 1 } else { -1 };
+        self.target_opacity = window_ops::next_opacity(
+            self.target_opacity,
+            steps,
+            self.cfg.opacity_step,
+            self.cfg.opacity_min,
+        );
+        window_ops::set_opacity(target, self.target_opacity);
+        self.refresh_pin_sub();
+        // Nảy nhẹ cánh 12h để phản hồi thao tác cuộn.
+        self.hover[Slot::Pin.index()].velocity += 6.0;
+    }
+
+    fn update_hover(&mut self) {
+        let mut p = POINT::default();
+        if unsafe { GetCursorPos(&mut p) }.is_err() {
+            return;
+        }
+        let k = self.k();
+        let dx = (p.x - self.center.0) as f32 / k;
+        let dy = (p.y - self.center.1) as f32 / k;
+        self.current = geometry::hit_test(dx, dy);
+    }
+
+    fn render_frame(&mut self) {
+        let now = Instant::now();
+        let dt = (now - self.last_frame).as_secs_f32();
+        self.last_frame = now;
+
+        if !self.closing {
+            self.update_hover();
+        }
+        for (i, slot) in Slot::ALL.iter().enumerate() {
+            self.hover[i].target = if self.current == Some(*slot) {
+                1.0
+            } else {
+                0.0
+            };
+            self.hover[i].step(dt);
+        }
+        self.center_hover.target = if self.current.is_none() { 1.0 } else { 0.0 };
+        self.center_hover.step(dt);
+        self.scale.step(dt);
+        self.opacity.step(dt);
+
+        let vi = self.cfg.is_vi();
+        let mut labels = [""; 6];
+        let mut subs: [Option<&str>; 6] = [None; 6];
+        let has_target = self.target.is_some();
+        let available: [bool; 6] = std::array::from_fn(|i| match Slot::ALL[i] {
+            Slot::Pin | Slot::SnapLeft | Slot::SnapRight => has_target,
+            Slot::TextTools | Slot::Smart | Slot::SnapLens => true,
+        });
+        for (i, slot) in Slot::ALL.iter().enumerate() {
+            labels[i] = match slot {
+                Slot::Pin if self.pinned => theme::unpin_label(vi),
+                Slot::Smart if self.target_is_explorer => theme::submit_label(vi),
+                Slot::Smart => theme::magnifier_label(vi),
+                _ => theme::slot_label(*slot, vi),
+            };
+        }
+        subs[Slot::SnapLens.index()] = Some("OCR · QR");
+        subs[Slot::Smart.index()] = Some(self.smart_sub.as_str());
+        subs[Slot::TextTools.index()] = Some(self.text_sub.as_str());
+        if has_target {
+            subs[Slot::Pin.index()] = Some(self.pin_sub.as_str());
+        }
+        let view = WheelView {
+            scale: self.scale.value,
+            opacity: self.opacity.value,
+            hover: std::array::from_fn(|i| self.hover[i].value),
+            center_hover: self.center_hover.value,
+            labels,
+            sublabels: subs,
+            pinned: self.pinned,
+            available,
+        };
+        let mut lost = false;
+        if let Some(r) = self.renderer.as_mut() {
+            r.draw(&view);
+            lost = r.device_lost;
+        }
+        if lost {
+            log_line("GPU device lost → tạo lại renderer");
+            self.renderer = None;
+            if self.ensure_renderer().is_err() {
+                self.begin_close();
+                self.hide_now();
+                return;
+            }
+        }
+        if self.closing && self.opacity.value < 0.03 {
+            self.hide_now();
+        }
+    }
+
+    fn idle_trim(&mut self) {
+        unsafe {
+            let _ = KillTimer(self.hwnd, TIMER_IDLE_TRIM);
+        }
+        if !self.visible {
+            self.renderer = None;
+            trim_working_set();
+        }
+    }
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+/// Chạy `f` với App nếu đang không bị mượn (tránh panic khi message lồng nhau).
+fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    APP.with(|cell| {
+        let mut guard = cell.try_borrow_mut().ok()?;
+        guard.as_mut().map(f)
+    })
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_NCHITTEST => return LRESULT(HTTRANSPARENT as isize),
+        WM_DPICHANGED => return LRESULT(0), // tự quản lý kích thước theo DPI
+        hook::PW_OPEN => {
+            hook::send_mask_key();
+            let (x, y) = hook::unpack_point(lparam.0);
+            log_line(&format!(
+                "Mở vòng tròn tại ({x}, {y}), nguồn = {}",
+                wparam.0
+            ));
+            with_app(|a| a.open(x, y));
+            return LRESULT(0);
+        }
+        hook::PW_RELEASE => {
+            with_app(|a| a.release());
+            return LRESULT(0);
+        }
+        hook::PW_CANCEL => {
+            with_app(|a| {
+                if a.visible {
+                    a.begin_close();
+                } else {
+                    hook::set_inactive();
+                }
+            });
+            return LRESULT(0);
+        }
+        hook::PW_WHEEL => {
+            let delta = wparam.0 as u16 as i16;
+            with_app(|a| a.wheel(delta));
+            return LRESULT(0);
+        }
+        hook::PW_CAPS_ARM => {
+            SetTimer(hwnd, TIMER_CAPS_HOLD, caps::HOLD_MS, None);
+            return LRESULT(0);
+        }
+        WM_TIMER if wparam.0 == TIMER_CAPS_HOLD => {
+            let _ = KillTimer(hwnd, TIMER_CAPS_HOLD);
+            match hook::caps_timer(hook::can_open_now()) {
+                caps::TimerAction::Open => {
+                    let mut p = POINT::default();
+                    let _ = GetCursorPos(&mut p);
+                    hook::set_active(hook::Source::Caps);
+                    log_line(&format!(
+                        "Mở vòng tròn tại ({}, {}), nguồn = CapsLock",
+                        p.x, p.y
+                    ));
+                    with_app(|a| a.open(p.x, p.y));
+                }
+                caps::TimerAction::Toggle => hook::send_caps_toggle(),
+                caps::TimerAction::Nothing => {}
+            }
+            return LRESULT(0);
+        }
+        actions::PW_NOTIFY => {
+            if lparam.0 != 0 {
+                let n = Box::from_raw(lparam.0 as *mut actions::Notice);
+                tray::balloon(hwnd, &n.title, &n.body, n.error);
+                if n.error {
+                    log_line(&format!("{}: {}", n.title, n.body));
+                }
+            }
+            return LRESULT(0);
+        }
+        actions::PW_CARD => {
+            if lparam.0 != 0 {
+                let data = Box::from_raw(lparam.0 as *mut card::CardData);
+                let vi = with_app(|a| a.cfg.is_vi()).unwrap_or(true);
+                card::show(*data, vi);
+                schedule_idle_trim();
+            }
+            return LRESULT(0);
+        }
+        WM_TIMER if wparam.0 == TIMER_DEV_EXIT => {
+            if !overlay::is_open() && !card::is_open() {
+                let _ = DestroyWindow(hwnd);
+            }
+            return LRESULT(0);
+        }
+        WM_TIMER if wparam.0 == TIMER_IDLE_TRIM => {
+            with_app(|a| a.idle_trim());
+            return LRESULT(0);
+        }
+        tray::WM_TRAY => {
+            let ev = (lparam.0 & 0xffff) as u32;
+            if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU {
+                let vi = with_app(|a| a.cfg.is_vi()).unwrap_or(true);
+                match tray::show_menu(hwnd, vi) {
+                    tray::CMD_QUIT => {
+                        let _ = DestroyWindow(hwnd);
+                    }
+                    tray::CMD_CONFIG => tray::open_config(),
+                    _ => {}
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_DESTROY => {
+            hook::uninstall();
+            tray::remove(hwnd);
+            PostQuitMessage(0);
+            return LRESULT(0);
+        }
+        _ => {}
+    }
+    // Explorer khởi động lại → thêm lại icon tray.
+    let tb = with_app(|a| a.taskbar_created).unwrap_or(0);
+    if tb != 0 && msg == tb {
+        tray::add(hwnd);
+        return LRESULT(0);
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+fn create_window() -> Result<HWND, String> {
+    unsafe {
+        let hinst = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
+        let class = w!("PieWheelOverlay");
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(wndproc),
+            hInstance: hinst.into(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            lpszClassName: class,
+            ..Default::default()
+        };
+        if RegisterClassExW(&wc) == 0 {
+            return Err("RegisterClassExW thất bại".into());
+        }
+        CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP
+                | WS_EX_TOPMOST
+                | WS_EX_TOOLWINDOW
+                | WS_EX_TRANSPARENT
+                | WS_EX_NOACTIVATE,
+            class,
+            w!("PieWheel"),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            hinst,
+            None,
+        )
+        .map_err(|e| format!("CreateWindowExW: {e}"))
+    }
+}
+
+/// Vòng lặp chính: khi vòng tròn hiện thì render theo vsync (60–144Hz),
+/// khi ẩn thì ngủ hẳn trong `GetMessageW` (0% CPU/GPU).
+fn run_loop(self_test_frames: Option<u32>) -> i32 {
+    let mut msg = MSG::default();
+    let mut frames = 0u32;
+    loop {
+        let visible = with_app(|a| a.visible).unwrap_or(false);
+        if visible {
+            unsafe {
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    if msg.message == WM_QUIT {
+                        return msg.wParam.0 as i32;
+                    }
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            with_app(|a| {
+                if a.visible {
+                    a.render_frame();
+                }
+            });
+            if let Some(limit) = self_test_frames {
+                frames += 1;
+                if frames == limit / 2 {
+                    with_app(|a| a.begin_close());
+                }
+                if frames >= limit {
+                    return 0;
+                }
+            }
+        } else {
+            if self_test_frames.is_some() {
+                return if frames > 0 { 0 } else { 3 };
+            }
+            unsafe {
+                let r = GetMessageW(&mut msg, None, 0, 0);
+                if r.0 <= 0 {
+                    return msg.wParam.0 as i32;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+}
+
+/// `--self-test`: mở vòng tròn ở giữa màn hình chính, render ~120 khung, đóng và thoát.
+/// Dùng cho smoke-test tự động (exit code 0 = OK).
+fn self_test(hwnd: HWND) -> i32 {
+    let mut ok = false;
+    with_app(|a| {
+        let (sw, sh) = unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN,
+            };
+            (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN))
+        };
+        hook::set_active(hook::Source::Mouse);
+        a.open(sw / 2, sh / 2);
+        ok = a.visible && a.renderer.is_some();
+    });
+    if !ok {
+        log_line("self-test: không mở được vòng tròn");
+        return 2;
+    }
+    let code = run_loop(Some(120));
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+    }
+    log_line(&format!("self-test kết thúc, code = {code}"));
+    code
+}
+
+fn main() {
+    let self_test_mode = std::env::args().any(|a| a == "--self-test");
+    // Dev/smoke-test: mở thẳng overlay (không hook, không tray) — `--overlay=lens` | `--overlay=pick`.
+    let dev_overlay = std::env::args().find_map(|a| match a.as_str() {
+        "--overlay=lens" => Some(overlay::Mode::Lens),
+        "--overlay=pick" => Some(overlay::Mode::Pick),
+        _ => None,
+    });
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+
+    // Single instance (self-test được phép chạy song song).
+    let _mutex = if self_test_mode || dev_overlay.is_some() {
+        None
+    } else {
+        let m = unsafe { CreateMutexW(None, true, w!("Local\\PieWheel_SingleInstance")) };
+        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            return;
+        }
+        m.ok()
+    };
+
+    let cfg = config::load_config();
+    apply_hook_config(&cfg);
+
+    let hwnd = match create_window() {
+        Ok(h) => h,
+        Err(e) => {
+            log_line(&format!("Lỗi tạo cửa sổ: {e}"));
+            std::process::exit(1);
+        }
+    };
+    actions::set_main_hwnd(hwnd);
+    let mut app = App::new(hwnd, cfg);
+    app.taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+    APP.with(|c| *c.borrow_mut() = Some(app));
+
+    if self_test_mode {
+        let code = self_test(hwnd);
+        shutdown();
+        std::process::exit(code);
+    }
+
+    if let Some(mode) = dev_overlay {
+        let vi = with_app(|a| a.cfg.is_vi()).unwrap_or(true);
+        if let Err(e) = overlay::start(mode, vi) {
+            log_line(&format!("overlay: {e}"));
+            std::process::exit(4);
+        }
+        unsafe {
+            SetTimer(hwnd, TIMER_DEV_EXIT, 500, None);
+        }
+        let code = run_loop(None);
+        shutdown();
+        std::process::exit(code);
+    }
+
+    if let Err(e) = hook::install(hwnd) {
+        log_line(&format!("Lỗi cài hook: {e}"));
+        std::process::exit(1);
+    }
+    tray::add(hwnd);
+    // Trim RAM ngay sau khởi động để đạt mục tiêu < 6 MB khi rảnh.
+    unsafe {
+        SetTimer(hwnd, TIMER_IDLE_TRIM, 1500, None);
+    }
+    log_line("PieWheel khởi động");
+    let code = run_loop(None);
+    shutdown();
+    std::process::exit(code);
+}
+
+/// Giải phóng renderer (D3D/D2D/DComp) trước khi thoát process.
+fn shutdown() {
+    let app = APP.with(|c| c.borrow_mut().take());
+    drop(app);
+}

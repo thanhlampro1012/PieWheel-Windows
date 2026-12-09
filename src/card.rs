@@ -1,0 +1,468 @@
+//! Thẻ kết quả nổi cạnh con trỏ (sau OCR / QR / lấy màu): xem nhanh nội dung đã copy,
+//! nút *Dịch* (mở Google Dịch trên trình duyệt), *Mở link* (QR là URL), *Đóng*.
+//! Tự đóng sau 20 giây không đụng tới, khi bấm Esc hoặc khi click ra ngoài.
+
+use crate::theme::{self, Rgba};
+use crate::{gdi, hook, textops};
+use std::cell::RefCell;
+use windows::core::{w, HSTRING};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, DeleteObject, EndPaint, GetDC, GetMonitorInfoW, InvalidateRect, MonitorFromPoint,
+    ReleaseDC, DT_CENTER, DT_EDITCONTROL, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
+    DT_WORDBREAK, HDC, HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
+};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, KillTimer, LoadCursorW, RegisterClassExW,
+    SetForegroundWindow, SetTimer, ShowWindow, IDC_ARROW, SW_SHOW, SW_SHOWNORMAL, WA_INACTIVE,
+    WM_ACTIVATE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_PAINT, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+};
+
+pub struct CardData {
+    pub title: String,
+    pub text: String,
+    /// Vị trí con trỏ (pixel màn hình) để đặt thẻ cạnh đó.
+    pub at: (i32, i32),
+    /// Ô màu (kết quả kính lúp).
+    pub swatch: Option<(u8, u8, u8)>,
+    /// Nội dung là URL → có nút "Mở link".
+    pub url: bool,
+    /// Có nút "Dịch".
+    pub translate: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Btn {
+    Open,
+    Translate,
+    Close,
+}
+
+struct Card {
+    hwnd: HWND,
+    data: CardData,
+    vi: bool,
+    k: f32,
+    font: HFONT,
+    font_bold: HFONT,
+    body: RECT,
+    buttons: Vec<(Btn, RECT)>,
+    hover: Option<Btn>,
+    tracking: bool,
+    closing: bool,
+}
+
+impl Drop for Card {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DeleteObject(self.font);
+            let _ = DeleteObject(self.font_bold);
+        }
+    }
+}
+
+thread_local! {
+    static CARD: RefCell<Option<Card>> = const { RefCell::new(None) };
+}
+
+/// `WM_MOUSELEAVE` (nằm trong feature Win32_UI_Controls — khai báo tay cho gọn).
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const TIMER_AUTO_CLOSE: usize = 1;
+const AUTO_CLOSE_MS: u32 = 20_000;
+/// Giới hạn chữ hiển thị (toàn bộ vẫn nằm trong clipboard).
+const PREVIEW_CHARS: usize = 1200;
+
+pub fn is_open() -> bool {
+    CARD.with(|c| c.try_borrow().map(|o| o.is_some()).unwrap_or(true))
+}
+
+fn with_card<R>(f: impl FnOnce(&mut Card) -> R) -> Option<R> {
+    CARD.with(|c| c.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
+fn btn_label(b: Btn, vi: bool) -> &'static str {
+    match (b, vi) {
+        (Btn::Open, true) => "Mở link",
+        (Btn::Open, false) => "Open link",
+        (Btn::Translate, true) => "Dịch",
+        (Btn::Translate, false) => "Translate",
+        (Btn::Close, true) => "Đóng",
+        (Btn::Close, false) => "Close",
+    }
+}
+
+fn preview(text: &str) -> String {
+    if text.chars().count() <= PREVIEW_CHARS {
+        return text.to_string();
+    }
+    let mut s: String = text.chars().take(PREVIEW_CHARS).collect();
+    s.push('…');
+    s
+}
+
+impl Card {
+    fn px(&self, v: f32) -> i32 {
+        (v * self.k).round() as i32
+    }
+
+    fn paint(&self, dc: HDC, client: RECT) {
+        gdi::fill(dc, client, theme::BG);
+        let pad = self.px(14.0);
+        gdi::text(
+            dc,
+            &self.data.title,
+            gdi::rect(pad, pad - 2, client.right - pad, pad + self.px(18.0)),
+            self.font_bold,
+            theme::FG_MUTED,
+            DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+        let mut body = self.body;
+        if let Some((r, g, b)) = self.data.swatch {
+            let s = self.px(36.0);
+            let sw = gdi::rect(body.left, body.top + 2, body.left + s, body.top + 2 + s);
+            let c = Rgba::hex(((r as u32) << 16) | ((g as u32) << 8) | b as u32, 1.0);
+            gdi::round_rect(dc, sw, self.px(8.0), Some(c), theme::BORDER, 1);
+            body.left += s + self.px(12.0);
+        }
+        gdi::text(
+            dc,
+            &preview(&self.data.text),
+            body,
+            self.font,
+            theme::FG,
+            DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX,
+        );
+        for (b, r) in &self.buttons {
+            let hot = self.hover == Some(*b);
+            let fill = if hot { theme::BORDER } else { theme::CARD };
+            gdi::round_rect(dc, *r, self.px(8.0), Some(fill), theme::BORDER, 1);
+            let fg = if *b == Btn::Close {
+                theme::FG
+            } else {
+                theme::ACCENT
+            };
+            gdi::text(
+                dc,
+                btn_label(*b, self.vi),
+                *r,
+                self.font,
+                fg,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+        }
+    }
+
+    fn hit(&self, x: i32, y: i32) -> Option<Btn> {
+        self.buttons
+            .iter()
+            .find(|(_, r)| gdi::contains(r, x, y))
+            .map(|(b, _)| *b)
+    }
+}
+
+fn open_url(url: &str) {
+    unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &HSTRING::from(url),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
+fn close() {
+    // `closing` chặn gọi lồng (DestroyWindow gửi WM_ACTIVATE → lại vào đây).
+    let h = with_card(|c| (!std::mem::replace(&mut c.closing, true)).then_some(c.hwnd));
+    if let Some(Some(h)) = h {
+        unsafe {
+            let _ = DestroyWindow(h);
+        }
+    }
+}
+
+fn click(b: Btn) {
+    let Some((text, vi)) = with_card(|c| (c.data.text.clone(), c.vi)) else {
+        return;
+    };
+    match b {
+        Btn::Open => open_url(text.trim()),
+        Btn::Translate => open_url(&textops::translate_url(&text, if vi { "vi" } else { "en" })),
+        Btn::Close => {}
+    }
+    close();
+}
+
+fn lparam_xy(l: LPARAM) -> (i32, i32) {
+    (
+        (l.0 & 0xffff) as u16 as i16 as i32,
+        ((l.0 >> 16) & 0xffff) as u16 as i16 as i32,
+    )
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let dc = BeginPaint(hwnd, &mut ps);
+            let mut client = RECT::default();
+            let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut client);
+            with_card(|c| c.paint(dc, client));
+            let _ = EndPaint(hwnd, &ps);
+            return LRESULT(0);
+        }
+        WM_ERASEBKGND => return LRESULT(1),
+        WM_DPICHANGED => return LRESULT(0),
+        WM_MOUSEMOVE => {
+            let (x, y) = lparam_xy(lparam);
+            with_card(|c| {
+                // Đang đọc → hoãn tự đóng.
+                SetTimer(hwnd, TIMER_AUTO_CLOSE, AUTO_CLOSE_MS, None);
+                if !c.tracking {
+                    let mut t = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    c.tracking = TrackMouseEvent(&mut t).is_ok();
+                }
+                let h = c.hit(x, y);
+                if h != c.hover {
+                    c.hover = h;
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+            });
+            return LRESULT(0);
+        }
+        WM_MOUSELEAVE => {
+            with_card(|c| {
+                c.tracking = false;
+                if c.hover.take().is_some() {
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+            });
+            return LRESULT(0);
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = lparam_xy(lparam);
+            if let Some(b) = with_card(|c| c.hit(x, y)).flatten() {
+                click(b);
+            }
+            return LRESULT(0);
+        }
+        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => {
+            close();
+            return LRESULT(0);
+        }
+        WM_TIMER if wparam.0 == TIMER_AUTO_CLOSE => {
+            close();
+            return LRESULT(0);
+        }
+        WM_ACTIVATE if (wparam.0 & 0xffff) as u32 == WA_INACTIVE => {
+            close();
+            return LRESULT(0);
+        }
+        WM_DESTROY => {
+            let _ = KillTimer(hwnd, TIMER_AUTO_CLOSE);
+            let card = CARD.with(|c| c.try_borrow_mut().ok().and_then(|mut o| o.take()));
+            drop(card);
+            return LRESULT(0);
+        }
+        _ => {}
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+/// Hiện thẻ (đóng thẻ cũ nếu còn). Gọi trên thread chính.
+pub fn show(data: CardData, vi: bool) {
+    close();
+    let at = POINT {
+        x: data.at.0,
+        y: data.at.1,
+    };
+    let mon = unsafe { MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST) };
+    let (mut dx, mut dy) = (96u32, 96u32);
+    unsafe {
+        if GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy).is_err() {
+            dx = 96;
+        }
+    }
+    let k = dx.max(96) as f32 / 96.0;
+    let px = |v: f32| (v * k).round() as i32;
+    let font = gdi::font(px(14.0), false);
+    let font_bold = gdi::font(px(13.0), true);
+
+    // Bố cục: tiêu đề · nội dung (tự xuống dòng, tối đa ~300 DIP) · hàng nút.
+    let width = if data.swatch.is_some() {
+        px(280.0)
+    } else {
+        px(400.0)
+    };
+    let pad = px(14.0);
+    let body_left = pad;
+    let body_w = width - 2 * pad - if data.swatch.is_some() { px(48.0) } else { 0 };
+    let text = preview(&data.text);
+    let measured = unsafe {
+        let dc = GetDC(None);
+        let r = gdi::measure(
+            dc,
+            &text,
+            gdi::rect(0, 0, body_w, 0),
+            font,
+            DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX,
+        );
+        ReleaseDC(None, dc);
+        r
+    };
+    let min_body = if data.swatch.is_some() {
+        px(40.0)
+    } else {
+        px(20.0)
+    };
+    let body_h = (measured.bottom - measured.top).clamp(min_body, px(300.0));
+    let body_top = pad + px(26.0);
+    let body = gdi::rect(body_left, body_top, width - pad, body_top + body_h);
+
+    let mut kinds = Vec::new();
+    if data.url {
+        kinds.push(Btn::Open);
+    }
+    if data.translate {
+        kinds.push(Btn::Translate);
+    }
+    kinds.push(Btn::Close);
+    let btn_h = px(30.0);
+    let btn_top = body.bottom + px(14.0);
+    let height = btn_top + btn_h + pad;
+    let mut buttons = Vec::new();
+    let mut right = width - pad;
+    for b in kinds.iter().rev() {
+        let bw = px(if *b == Btn::Close { 72.0 } else { 92.0 });
+        buttons.push((*b, gdi::rect(right - bw, btn_top, right, btn_top + btn_h)));
+        right -= bw + px(8.0);
+    }
+    buttons.reverse();
+
+    // Đặt cạnh con trỏ, kẹp trong vùng làm việc của màn hình.
+    let mut mi = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let work = if unsafe { GetMonitorInfoW(mon, &mut mi) }.as_bool() {
+        mi.rcWork
+    } else {
+        gdi::rect(0, 0, 1920, 1080)
+    };
+    let mut x = at.x + px(16.0);
+    let mut y = at.y + px(16.0);
+    if x + width > work.right {
+        x = at.x - px(16.0) - width;
+    }
+    if y + height > work.bottom {
+        y = at.y - px(16.0) - height;
+    }
+    x = x.clamp(work.left, (work.right - width).max(work.left));
+    y = y.clamp(work.top, (work.bottom - height).max(work.top));
+
+    let hwnd = unsafe {
+        let Ok(hinst) = GetModuleHandleW(None) else {
+            return;
+        };
+        let class = w!("PieWheelCard");
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(wndproc),
+            hInstance: hinst.into(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            lpszClassName: class,
+            ..Default::default()
+        };
+        RegisterClassExW(&wc);
+        match CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            class,
+            w!("PieWheel"),
+            WS_POPUP,
+            x,
+            y,
+            width,
+            height,
+            None,
+            None,
+            hinst,
+            None,
+        ) {
+            Ok(h) => h,
+            Err(_) => {
+                let _ = DeleteObject(font);
+                let _ = DeleteObject(font_bold);
+                return;
+            }
+        }
+    };
+    unsafe {
+        // Bo góc + viền theo theme (Windows 11; Windows 10 bỏ qua).
+        let corner = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &corner as *const _ as *const _,
+            std::mem::size_of_val(&corner) as u32,
+        );
+        let border = gdi::colorref(theme::BORDER);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &border as *const _ as *const _,
+            std::mem::size_of_val(&border) as u32,
+        );
+    }
+    CARD.with(|c| {
+        *c.borrow_mut() = Some(Card {
+            hwnd,
+            data,
+            vi,
+            k,
+            font,
+            font_bold,
+            body,
+            buttons,
+            hover: None,
+            tracking: false,
+            closing: false,
+        })
+    });
+    unsafe {
+        SetTimer(hwnd, TIMER_AUTO_CLOSE, AUTO_CLOSE_MS, None);
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        hook::send_mask_key();
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_truncates_long_text() {
+        assert_eq!(preview("abc"), "abc");
+        let long = "x".repeat(PREVIEW_CHARS + 5);
+        let p = preview(&long);
+        assert_eq!(p.chars().count(), PREVIEW_CHARS + 1);
+        assert!(p.ends_with('…'));
+    }
+}

@@ -1,0 +1,7 @@
+/target
+/_temp
+/reference_dynamic_island/
+/PROMPT_FOR_CLAUDE.md
+/CLAUDE.md
+.claude/
+*.log

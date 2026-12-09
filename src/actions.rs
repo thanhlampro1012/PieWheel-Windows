@@ -1,0 +1,250 @@
+//! Các hành động chậm (COM Explorer, clipboard, file I/O) chạy trên thread phụ
+//! để thread chính (hook + render) không bị khựng. Kết quả báo về qua `PW_NOTIFY`.
+
+use crate::capture::Image;
+use crate::card::CardData;
+use crate::config::AppConfig;
+use crate::textops::{self, TextMode};
+use crate::zipstore::DosTime;
+use crate::{clipboard, explorer, ocr, qr, submit};
+use std::sync::atomic::{AtomicIsize, Ordering};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
+
+/// Thông báo cho người dùng. `lParam` = `Box<Notice>` (bên nhận phải `Box::from_raw`).
+pub const PW_NOTIFY: u32 = WM_APP + 6;
+
+/// Hiện thẻ kết quả. `lParam` = `Box<CardData>`.
+pub const PW_CARD: u32 = WM_APP + 7;
+
+static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
+
+pub fn set_main_hwnd(h: HWND) {
+    MAIN_HWND.store(h.0 as isize, Ordering::Relaxed);
+}
+
+pub fn main_hwnd() -> isize {
+    MAIN_HWND.load(Ordering::Relaxed)
+}
+
+pub struct Notice {
+    pub title: String,
+    pub body: String,
+    pub error: bool,
+}
+
+fn notify(main: isize, title: &str, body: String, error: bool) {
+    let n = Box::new(Notice {
+        title: title.to_string(),
+        body,
+        error,
+    });
+    let raw = Box::into_raw(n);
+    unsafe {
+        if PostMessageW(
+            HWND(main as *mut _),
+            PW_NOTIFY,
+            WPARAM(0),
+            LPARAM(raw as isize),
+        )
+        .is_err()
+        {
+            drop(Box::from_raw(raw));
+        }
+    }
+}
+
+fn tr(vi: bool, v: &'static str, e: &'static str) -> &'static str {
+    if vi {
+        v
+    } else {
+        e
+    }
+}
+
+pub fn now() -> DosTime {
+    let t = unsafe { GetLocalTime() };
+    DosTime {
+        year: t.wYear,
+        month: t.wMonth,
+        day: t.wDay,
+        hour: t.wHour,
+        minute: t.wMinute,
+        second: t.wSecond,
+    }
+}
+
+/// Tên nộp bài xem trước (để hiện trên cánh 6h). `None` nếu chưa cài MSSV.
+pub fn submit_preview(cfg: &AppConfig) -> Option<String> {
+    if cfg.mssv.trim().is_empty() && cfg.submit_template.contains("{MSSV}") {
+        return None;
+    }
+    let name = textops::render_template(&cfg.submit_template, &cfg.mssv, &cfg.ho_ten);
+    (!name.is_empty()).then_some(name)
+}
+
+/// Đặt tên nộp bài cho các file đang chọn trong cửa sổ Explorer `explorer_hwnd`.
+pub fn spawn_submit(main: isize, explorer_hwnd: isize, cfg: AppConfig) {
+    std::thread::spawn(move || {
+        let vi = cfg.is_vi();
+        let title = tr(vi, "Nộp bài", "Submit");
+        let Some(base) = submit_preview(&cfg) else {
+            notify(
+                main,
+                title,
+                tr(
+                    vi,
+                    "Chưa cài MSSV / Họ tên. Chuột phải icon PieWheel ở khay → Mở cấu hình.",
+                    "MSSV / name not set. Right-click the tray icon → Open settings.",
+                )
+                .to_string(),
+                true,
+            );
+            return;
+        };
+        let _com = explorer::ComGuard::new();
+        let paths = match explorer::selected_paths(HWND(explorer_hwnd as *mut _)) {
+            Ok(p) => p,
+            Err(e) => return notify(main, title, e, true),
+        };
+        match submit::submit(&paths, &base, cfg.submit_mode, now()) {
+            Ok(r) => {
+                let path_str = r.final_path.to_string_lossy().to_string();
+                let copied = clipboard::write_text(&path_str);
+                let name = r
+                    .final_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let mut body = format!("→ {name}");
+                if r.archived.is_some() {
+                    body.push_str(tr(
+                        vi,
+                        "\nBài cũ đã cất vào _DaNop/",
+                        "\nOld file moved to _DaNop/",
+                    ));
+                }
+                if copied {
+                    body.push_str(tr(
+                        vi,
+                        "\nĐã copy đường dẫn: Ctrl+V → Enter ở hộp thoại Upload",
+                        "\nPath copied: Ctrl+V → Enter in the upload dialog",
+                    ));
+                }
+                notify(main, title, body, false);
+            }
+            Err(e) => notify(main, title, e, true),
+        }
+    });
+}
+
+/// Chạy chế độ Text Tools lên cửa sổ đang focus.
+pub fn spawn_text(main: isize, mode: TextMode, vi: bool) {
+    std::thread::spawn(move || {
+        clipboard::wait_modifiers_released();
+        let title = mode.label(vi);
+        if mode == TextMode::PlainPaste {
+            match clipboard::read_text() {
+                Some(t) if !t.is_empty() => {
+                    clipboard::paste_text(&t);
+                }
+                _ => notify(
+                    main,
+                    title,
+                    tr(vi, "Clipboard không có chữ để dán", "Clipboard has no text").into(),
+                    true,
+                ),
+            }
+            return;
+        }
+        let Some(sel) = clipboard::copy_selection().filter(|s| !s.is_empty()) else {
+            notify(
+                main,
+                title,
+                tr(vi, "Chưa bôi đen đoạn chữ nào", "No text selected").into(),
+                true,
+            );
+            return;
+        };
+        let out = match mode {
+            TextMode::ToggleCase => Some(textops::toggle_case(&sel)),
+            TextMode::RemoveAccents => Some(textops::remove_accents(&sel)),
+            TextMode::FormatJson => textops::format_json(&sel),
+            TextMode::PlainPaste => None,
+        };
+        match out {
+            Some(t) => {
+                clipboard::paste_text(&t);
+            }
+            None => notify(
+                main,
+                title,
+                tr(
+                    vi,
+                    "Đoạn chọn không phải JSON hợp lệ",
+                    "Selection is not valid JSON",
+                )
+                .into(),
+                true,
+            ),
+        }
+    });
+}
+
+/// SnapLens: đọc QR trước (nhanh, chính xác tuyệt đối), không có thì OCR.
+/// Kết quả được copy sẵn vào clipboard và hiện thẻ cạnh con trỏ `at`.
+pub fn spawn_lens(main: isize, img: Image, at: (i32, i32), vi: bool) {
+    std::thread::spawn(move || {
+        let (title, text) = match qr::decode_bgra(img.w, img.h, &img.bgra) {
+            Some(t) => (tr(vi, "Mã QR · đã copy", "QR code · copied"), t),
+            None => match ocr::recognize(&img) {
+                Ok(t) => (tr(vi, "Văn bản · đã copy", "Text · copied"), t),
+                Err(e) => return notify(main, "SnapLens", e, true),
+            },
+        };
+        if text.trim().is_empty() {
+            notify(
+                main,
+                "SnapLens",
+                tr(
+                    vi,
+                    "Không nhận ra chữ hay mã QR nào trong vùng chọn",
+                    "No text or QR code found in the selection",
+                )
+                .into(),
+                true,
+            );
+            return;
+        }
+        clipboard::write_text(&text);
+        let lines = text.lines().count();
+        let title = if lines > 1 {
+            format!("{title} · {lines} {}", tr(vi, "dòng", "lines"))
+        } else {
+            title.to_string()
+        };
+        let url = textops::is_url(&text);
+        let card = Box::new(CardData {
+            title,
+            translate: !url,
+            url,
+            text,
+            at,
+            swatch: None,
+        });
+        let raw = Box::into_raw(card);
+        unsafe {
+            if PostMessageW(
+                HWND(main as *mut _),
+                PW_CARD,
+                WPARAM(0),
+                LPARAM(raw as isize),
+            )
+            .is_err()
+            {
+                drop(Box::from_raw(raw));
+            }
+        }
+    });
+}

@@ -1,0 +1,128 @@
+//! Bảng màu GitHub Dark Dimmed (đồng bộ với Dynamic-Island-Windows) + nhãn VI/EN.
+
+use crate::geometry::Slot;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rgba {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+impl Rgba {
+    pub const fn hex(rgb: u32, a: f32) -> Self {
+        Self {
+            r: ((rgb >> 16) & 0xff) as f32 / 255.0,
+            g: ((rgb >> 8) & 0xff) as f32 / 255.0,
+            b: (rgb & 0xff) as f32 / 255.0,
+            a,
+        }
+    }
+    pub fn with_alpha(self, a: f32) -> Self {
+        Self { a, ..self }
+    }
+    /// Pha trộn tuyến tính giữa 2 màu (t = 0 → self, t = 1 → other).
+    pub fn mix(self, other: Rgba, t: f32) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        Self {
+            r: self.r + (other.r - self.r) * t,
+            g: self.g + (other.g - self.g) * t,
+            b: self.b + (other.b - self.b) * t,
+            a: self.a + (other.a - self.a) * t,
+        }
+    }
+}
+
+pub const BG: Rgba = Rgba::hex(0x22272e, 1.0);
+pub const CARD: Rgba = Rgba::hex(0x2d333b, 1.0);
+pub const BORDER: Rgba = Rgba::hex(0x444c56, 1.0);
+pub const FG: Rgba = Rgba::hex(0xcdd9e5, 1.0);
+pub const FG_MUTED: Rgba = Rgba::hex(0x768390, 1.0);
+pub const ACCENT: Rgba = Rgba::hex(0x539bf5, 1.0);
+pub const DANGER: Rgba = Rgba::hex(0xe5534b, 1.0);
+
+/// COLORREF (0x00BBGGRR) của màu accent, dùng cho viền DWM khi ghim cửa sổ.
+pub const ACCENT_COLORREF: u32 = 0x00f59b53;
+
+/// Glyph Segoe MDL2 Assets (có sẵn trên Windows 10 và 11).
+pub fn slot_icon(slot: Slot) -> &'static str {
+    match slot {
+        Slot::Pin => "\u{E718}",
+        Slot::SnapLens => "\u{E722}",
+        Slot::SnapRight => "\u{E76C}",
+        Slot::Smart => "\u{E945}",
+        Slot::SnapLeft => "\u{E76B}",
+        Slot::TextTools => "\u{E8D2}",
+    }
+}
+
+pub const CANCEL_ICON: &str = "\u{E711}";
+
+pub fn slot_label(slot: Slot, vi: bool) -> &'static str {
+    match (slot, vi) {
+        (Slot::Pin, true) => "Ghim nổi",
+        (Slot::Pin, false) => "Pin on top",
+        (Slot::SnapLens, true) => "SnapLens",
+        (Slot::SnapLens, false) => "SnapLens",
+        (Slot::SnapRight, true) => "Nửa phải",
+        (Slot::SnapRight, false) => "Snap right",
+        (Slot::Smart, true) => "Thông minh",
+        (Slot::Smart, false) => "Smart",
+        (Slot::SnapLeft, true) => "Nửa trái",
+        (Slot::SnapLeft, false) => "Snap left",
+        (Slot::TextTools, true) => "Văn bản",
+        (Slot::TextTools, false) => "Text tools",
+    }
+}
+
+pub fn submit_label(vi: bool) -> &'static str {
+    if vi {
+        "Nộp bài"
+    } else {
+        "Submit"
+    }
+}
+
+pub fn unpin_label(vi: bool) -> &'static str {
+    if vi {
+        "Bỏ ghim"
+    } else {
+        "Unpin"
+    }
+}
+
+/// Cánh 6h khi cửa sổ đích không phải Explorer.
+pub fn magnifier_label(vi: bool) -> &'static str {
+    if vi {
+        "Kính lúp"
+    } else {
+        "Magnifier"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_parses() {
+        let c = Rgba::hex(0x539bf5, 1.0);
+        assert!((c.r - 0x53 as f32 / 255.0).abs() < 1e-6);
+        assert!((c.b - 0xf5 as f32 / 255.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn colorref_matches_accent() {
+        let r = ACCENT_COLORREF & 0xff;
+        let g = (ACCENT_COLORREF >> 8) & 0xff;
+        let b = (ACCENT_COLORREF >> 16) & 0xff;
+        assert_eq!((r, g, b), (0x53, 0x9b, 0xf5));
+    }
+
+    #[test]
+    fn mix_endpoints() {
+        assert_eq!(BG.mix(ACCENT, 0.0), BG);
+        assert_eq!(BG.mix(ACCENT, 1.0), ACCENT);
+    }
+}

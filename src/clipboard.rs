@@ -1,0 +1,156 @@
+//! Đọc/ghi clipboard dạng chữ + gửi Ctrl+C / Ctrl+V (pattern từ Dynamic-Island-Windows).
+
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, OpenClipboard,
+    SetClipboardData,
+};
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+    KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
+};
+
+const CF_UNICODETEXT: u32 = 13;
+/// Giới hạn đọc 4 MB chữ để tránh treo khi clipboard quá lớn.
+const MAX_UNITS: usize = 2 * 1024 * 1024;
+
+struct Guard;
+impl Drop for Guard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseClipboard();
+        }
+    }
+}
+
+/// Mở clipboard, thử lại vài lần vì app khác có thể đang giữ nó.
+fn open() -> Option<Guard> {
+    for _ in 0..12 {
+        if unsafe { OpenClipboard(HWND::default()) }.is_ok() {
+            return Some(Guard);
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    None
+}
+
+pub fn read_text() -> Option<String> {
+    unsafe {
+        let _g = open()?;
+        let handle = GetClipboardData(CF_UNICODETEXT).ok()?;
+        if handle.is_invalid() {
+            return None;
+        }
+        let hg = HGLOBAL(handle.0);
+        let ptr = GlobalLock(hg) as *const u16;
+        if ptr.is_null() {
+            return None;
+        }
+        let mut len = 0usize;
+        while len < MAX_UNITS && *ptr.add(len) != 0 {
+            len += 1;
+        }
+        let text = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
+        let _ = GlobalUnlock(hg);
+        Some(text)
+    }
+}
+
+/// Ghi chữ thuần vào clipboard (xoá mọi định dạng khác như HTML/RTF).
+pub fn write_text(text: &str) -> bool {
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2) else {
+            return false;
+        };
+        let ptr = GlobalLock(hmem) as *mut u16;
+        if ptr.is_null() {
+            let _ = GlobalFree(hmem);
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+        let _ = GlobalUnlock(hmem);
+        let Some(_g) = open() else {
+            let _ = GlobalFree(hmem);
+            return false;
+        };
+        if EmptyClipboard().is_err() {
+            let _ = GlobalFree(hmem);
+            return false;
+        }
+        // Thành công → hệ thống sở hữu vùng nhớ, không được free.
+        if SetClipboardData(CF_UNICODETEXT, HANDLE(hmem.0)).is_err() {
+            let _ = GlobalFree(hmem);
+            return false;
+        }
+        true
+    }
+}
+
+fn key(vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    }
+}
+
+fn send_ctrl(vk: VIRTUAL_KEY) {
+    let up = KEYEVENTF_KEYUP;
+    let inputs = [
+        key(VK_CONTROL, Default::default()),
+        key(vk, Default::default()),
+        key(vk, up),
+        key(VK_CONTROL, up),
+    ];
+    unsafe {
+        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+/// Chờ người dùng nhả Alt/Shift/Ctrl/Win (tối đa ~1s) để Ctrl+C không biến thành Ctrl+Alt+C.
+pub fn wait_modifiers_released() {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(1000) {
+        let held = [VK_MENU, VK_SHIFT, VK_CONTROL, VK_LWIN, VK_RWIN]
+            .iter()
+            .any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0);
+        if !held {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+/// Copy đoạn đang bôi đen ở cửa sổ đang focus. `None` nếu không có gì được chọn.
+pub fn copy_selection() -> Option<String> {
+    let seq = unsafe { GetClipboardSequenceNumber() };
+    send_ctrl(VK_C);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(600) {
+        std::thread::sleep(Duration::from_millis(20));
+        if unsafe { GetClipboardSequenceNumber() } != seq {
+            // Cho app nguồn ghi xong mọi định dạng.
+            std::thread::sleep(Duration::from_millis(30));
+            return read_text();
+        }
+    }
+    None
+}
+
+/// Ghi chữ vào clipboard rồi dán vào cửa sổ đang focus.
+pub fn paste_text(text: &str) -> bool {
+    if !write_text(text) {
+        return false;
+    }
+    std::thread::sleep(Duration::from_millis(30));
+    send_ctrl(VK_V);
+    true
+}
