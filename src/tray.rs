@@ -16,6 +16,7 @@ pub const WM_TRAY: u32 = WM_APP + 10;
 pub const CMD_QUIT: usize = 1001;
 pub const CMD_CONFIG: usize = 1002;
 pub const CMD_STUDIO: usize = 1003;
+pub const CMD_LOG: usize = 1004;
 
 fn copy_wide(dst: &mut [u16], s: &str) {
     let w: Vec<u16> = s.encode_utf16().collect();
@@ -38,7 +39,12 @@ pub fn balloon(hwnd: HWND, title: &str, body: &str, error: bool) {
 
 /// Mở file cấu hình bằng Notepad.
 pub fn open_config() {
-    let path: Vec<u16> = crate::config::config_file_path()
+    open_in_notepad(crate::config::config_file_path());
+}
+
+/// Mở file chữ bằng Notepad (chưa có file thì Notepad hỏi tạo mới).
+pub fn open_in_notepad(path: &std::path::Path) {
+    let path: Vec<u16> = path
         .to_string_lossy()
         .encode_utf16()
         .chain(std::iter::once(0))
@@ -110,6 +116,12 @@ pub fn show_menu(hwnd: HWND, vi: bool) -> usize {
             w!("Open config.json")
         };
         let _ = AppendMenuW(menu, MF_STRING, CMD_CONFIG, cfg_label);
+        let log_label = if vi {
+            w!("Nhật ký nộp bài")
+        } else {
+            w!("Submission log")
+        };
+        let _ = AppendMenuW(menu, MF_STRING, CMD_LOG, log_label);
         let quit = if vi { w!("Thoát") } else { w!("Quit") };
         let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, quit);
         let mut pt = POINT::default();

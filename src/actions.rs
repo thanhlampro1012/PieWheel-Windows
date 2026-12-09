@@ -6,7 +6,7 @@ use crate::card::CardData;
 use crate::config::AppConfig;
 use crate::textops::{self, TextMode};
 use crate::zipstore::DosTime;
-use crate::{clipboard, context, explorer, ocr, qr, submit, window_ops};
+use crate::{clipboard, context, explorer, ocr, qr, submit, submit_pro, window_ops};
 use std::sync::atomic::{AtomicIsize, Ordering};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::SystemInformation::GetLocalTime;
@@ -111,8 +111,34 @@ pub fn spawn_submit(main: isize, explorer_hwnd: isize, cfg: AppConfig) {
             Ok(p) => p,
             Err(e) => return notify(main, title, e, true),
         };
-        match submit::submit(&paths, &base, cfg.submit_mode, now()) {
+        // Mẫu riêng của thư mục môn học (nếu có) + điền {ThuMuc}/{N}.
+        let base = match paths.first().and_then(|p| p.parent()) {
+            Some(dir) => {
+                let t = submit_pro::template_for(&cfg.folder_templates, &cfg.submit_template, dir);
+                let named = if t == cfg.submit_template {
+                    base
+                } else {
+                    textops::render_template(t, &cfg.mssv, &cfg.ho_ten)
+                };
+                submit_pro::finalize(&named, dir)
+            }
+            None => base,
+        };
+        if let Some(p) = submit_pro::check(&paths, cfg.submit_max_mb) {
+            return notify(main, title, p.message(vi), true);
+        }
+        let when = now();
+        match submit::submit(&paths, &base, cfg.submit_mode, when) {
             Ok(r) => {
+                let _ = submit_pro::append_log(
+                    &submit_pro::log_path(),
+                    submit_pro::LogEntry {
+                        time: when.stamp(),
+                        from: paths.iter().map(|p| p.to_string_lossy().to_string()).collect(),
+                        to: r.final_path.to_string_lossy().to_string(),
+                        archived: r.archived.as_ref().map(|a| a.to_string_lossy().to_string()),
+                    },
+                );
                 let path_str = r.final_path.to_string_lossy().to_string();
                 let copied = clipboard::write_text(&path_str);
                 let name = r

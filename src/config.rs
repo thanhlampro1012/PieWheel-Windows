@@ -3,6 +3,7 @@
 
 use crate::submit::SubmitMode;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -36,6 +37,10 @@ pub struct AppConfig {
     pub text_mode: usize,
     /// Gửi thông báo lên Dynamic Island (nếu đang chạy) thay cho balloon khay hệ thống.
     pub island_hud: bool,
+    /// Mẫu tên riêng theo thư mục môn học: `{"D:\Hoc\DSA": "{MSSV}_Lab{N}"}`.
+    pub folder_templates: BTreeMap<String, String>,
+    /// Chặn nộp nếu tổng dung lượng vượt (MB). 0 = không giới hạn.
+    pub submit_max_mb: u32,
 }
 
 impl Default for AppConfig {
@@ -54,6 +59,8 @@ impl Default for AppConfig {
             submit_mode: SubmitMode::Rename,
             text_mode: 0,
             island_hud: true,
+            folder_templates: BTreeMap::new(),
+            submit_max_mb: 20,
         }
     }
 }
@@ -129,6 +136,8 @@ mod tests {
         assert_eq!(cfg.submit_mode, SubmitMode::Rename);
         assert_eq!(cfg.submit_template, "{MSSV}_{HoTen}");
         assert!(cfg.island_hud);
+        assert_eq!(cfg.submit_max_mb, 20);
+        assert!(cfg.folder_templates.is_empty());
     }
 
     #[test]

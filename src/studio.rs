@@ -416,7 +416,7 @@ impl Studio {
         }
         gdi::text(
             dc,
-            "{MSSV} · {HoTen} · {HoTenCoDau}",
+            "{MSSV} {HoTen} {HoTenCoDau} {ThuMuc} {N}",
             l.hint,
             self.font_small,
             theme::FG_MUTED,

@@ -24,6 +24,7 @@ mod renderer;
 mod spring;
 mod studio;
 mod submit;
+mod submit_pro;
 mod textops;
 mod theme;
 mod tray;
@@ -671,6 +672,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                     tray::CMD_CONFIG => tray::open_config(),
                     tray::CMD_STUDIO => studio::open(),
+                    tray::CMD_LOG => tray::open_in_notepad(&submit_pro::log_path()),
                     _ => {}
                 }
             }
