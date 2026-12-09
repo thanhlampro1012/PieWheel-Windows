@@ -1116,7 +1116,9 @@ fn main() {
     let preview_sub = std::env::args().any(|a| a.starts_with("--preview-sub"));
     let self_test_mode = preview_sub || std::env::args().any(|a| a == "--self-test");
     // Dev/smoke-test: mở thẳng overlay (không hook, không tray) — `--overlay=lens` | `--overlay=pick`.
-    let dev_studio = std::env::args().any(|a| a == "--studio");
+    // `--studio` = mở Studio; `--studio=profiles` = mở thẳng tab Profiles.
+    let dev_studio_arg = std::env::args().find(|a| a.starts_with("--studio"));
+    let dev_studio = dev_studio_arg.is_some();
     let dev_overlay = std::env::args().find_map(|a| match a.as_str() {
         "--overlay=lens" => Some(overlay::Mode::Lens),
         "--overlay=pick" => Some(overlay::Mode::Pick),
@@ -1168,7 +1170,7 @@ fn main() {
     }
 
     if dev_studio {
-        studio::open();
+        studio::open_page(dev_studio_arg.as_deref() == Some("--studio=profiles"));
         unsafe {
             SetTimer(hwnd, TIMER_DEV_EXIT, 500, None);
         }

@@ -1,6 +1,6 @@
 [package]
 name = "piewheel"
-version = "2.0.0"
+version = "2.1.0"
 description = "PieWheel — Radial menu kính mờ native Rust cho Windows 10/11 (Giữ → Hất → Thả)"
 license = "GPL-3.0-only"
 repository = "https://github.com/thanhlampro1012/PieWheel-Windows"

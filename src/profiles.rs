@@ -125,6 +125,131 @@ pub fn pick(profiles: &[Profile], active: usize, exe: Option<&str>) -> usize {
     }
 }
 
+/// Thứ tự cánh / loại khi bấm chip để đổi trong Studio.
+pub const SLOTS: [&str; 6] = ["12h", "2h", "3h", "6h", "9h", "10h"];
+pub const KINDS: [&str; 4] = ["keys", "url", "open", "run"];
+
+/// Giá trị kế tiếp trong `list` (không khớp → phần tử đầu).
+pub fn next_of(list: &[&str], cur: &str) -> String {
+    let i = list.iter().position(|s| s.eq_ignore_ascii_case(cur.trim()));
+    list[i.map_or(0, |i| (i + 1) % list.len())].to_string()
+}
+
+/// Gộp chương trình + tham số thành 1 dòng để sửa trong 1 ô: `"C:\a b\x.exe" -v`.
+pub fn join_cmd(value: &str, args: &str) -> String {
+    let v = value.trim();
+    let v = if v.contains(' ') && !v.starts_with('"') {
+        format!("\"{v}\"")
+    } else {
+        v.to_string()
+    };
+    match args.trim() {
+        "" => v,
+        a => format!("{v} {a}"),
+    }
+}
+
+/// Tách ngược dòng lệnh → (chương trình, tham số). Chương trình là phần trong `"…"` đầu tiên,
+/// hoặc tới `.exe` đầu tiên (đường dẫn có dấu cách vẫn đúng), hoặc tới dấu cách đầu tiên.
+pub fn split_cmd(s: &str) -> (String, String) {
+    let s = s.trim();
+    if let Some(rest) = s.strip_prefix('"') {
+        return match rest.find('"') {
+            Some(end) => (
+                rest[..end].trim().to_string(),
+                rest[end + 1..].trim().to_string(),
+            ),
+            None => (rest.trim().to_string(), String::new()),
+        };
+    }
+    // `to_ascii_lowercase` giữ nguyên vị trí byte → cắt `s` bằng chỉ số của `lower` an toàn.
+    let lower = s.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(i) = lower[from..].find(".exe") {
+        let end = from + i + 4;
+        if end == s.len() || s[end..].starts_with(' ') {
+            return (s[..end].to_string(), s[end..].trim().to_string());
+        }
+        from = end;
+    }
+    match s.split_once(' ') {
+        Some((a, b)) => (a.to_string(), b.trim().to_string()),
+        None => (s.to_string(), String::new()),
+    }
+}
+
+/// `"code.exe, cursor.exe; idea64.exe"` → danh sách tên app.
+pub fn parse_apps(s: &str) -> Vec<String> {
+    s.split([',', ';', '\n'])
+        .map(|a| a.trim().to_string())
+        .filter(|a| !a.is_empty())
+        .collect()
+}
+
+fn blank(a: &CustomAction) -> bool {
+    a.label.trim().is_empty() && a.value.trim().is_empty()
+}
+
+/// Kiểm tra trước khi lưu. Lỗi → (chỉ số profile, thông báo). Bỏ qua hàng trống.
+pub fn validate(list: &[Profile], vi: bool) -> Result<(), (usize, String)> {
+    let t = |v: &str, e: &str| if vi { v.to_string() } else { e.to_string() };
+    for (i, p) in list.iter().enumerate() {
+        let name = p.name.trim();
+        if name.is_empty() {
+            return Err((i, t("Profile chưa có tên", "Profile needs a name")));
+        }
+        for (j, a) in p.actions.iter().enumerate().filter(|(_, a)| !blank(a)) {
+            let row = j + 1;
+            let err = if a.label.trim().is_empty() {
+                Some(t("thiếu tên nút", "missing label"))
+            } else if a.value.trim().is_empty() {
+                Some(t("thiếu giá trị", "missing value"))
+            } else if slot_of(&a.slot).is_none() || !KINDS.contains(&a.kind.as_str()) {
+                Some(t("cánh/loại sai", "bad slot/kind"))
+            } else if a.kind == "keys" && parse_keys(&a.value).is_none() {
+                Some(t("tổ hợp phím sai", "invalid keys"))
+            } else {
+                None
+            };
+            if let Some(e) = err {
+                // Profile lỗi được chọn sẵn trong Studio → chỉ cần số hàng (chân trang hẹp).
+                let r = if vi { "Hàng" } else { "Row" };
+                return Err((i, format!("{r} {row}: {e}")));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Chuẩn hóa để lưu: cắt khoảng trắng, bỏ hàng trống, URL thiếu scheme → thêm `https://`.
+pub fn clean(list: &[Profile]) -> Vec<Profile> {
+    list.iter()
+        .map(|p| Profile {
+            name: p.name.trim().to_string(),
+            apps: parse_apps(&p.apps.join(",")),
+            actions: p
+                .actions
+                .iter()
+                .filter(|a| !blank(a))
+                .map(|a| {
+                    let mut a = CustomAction {
+                        label: a.label.trim().to_string(),
+                        slot: a.slot.trim().to_string(),
+                        kind: a.kind.trim().to_string(),
+                        value: a.value.trim().to_string(),
+                        args: a.args.trim().to_string(),
+                    };
+                    let v = a.value.to_ascii_lowercase();
+                    if a.kind == "url" && !v.contains("://") && !v.starts_with("mailto:") {
+                        a.value = format!("https://{}", a.value);
+                    }
+                    a
+                })
+                .collect(),
+        })
+        .collect()
+}
+
 /// `"Ctrl+Shift+T"` → (phím bổ trợ, phím chính).
 pub fn parse_keys(s: &str) -> Option<(Vec<VIRTUAL_KEY>, VIRTUAL_KEY)> {
     let parts: Vec<String> = s
@@ -346,6 +471,78 @@ mod tests {
                 "{nasty}"
             );
         }
+    }
+
+    #[test]
+    fn cmd_join_split_roundtrip() {
+        for (v, a) in [
+            ("calc.exe", ""),
+            ("notepad.exe", "{file}"),
+            (r"C:\Program Files\App\x.exe", "-v \"{text}\""),
+            (r"D:\My Scripts\run.bat", "a b"),
+            ("powershell", "-File s.ps1"),
+        ] {
+            assert_eq!(split_cmd(&join_cmd(v, a)), (v.into(), a.into()), "{v}");
+        }
+        // Người dùng gõ đường dẫn có dấu cách mà không đặt trong nháy.
+        assert_eq!(
+            split_cmd(r"C:\Program Files\Git\git-bash.exe --cd=D:\"),
+            (
+                r"C:\Program Files\Git\git-bash.exe".into(),
+                r"--cd=D:\".into()
+            )
+        );
+        // `.exe` nằm giữa tên (không phải đuôi) thì bỏ qua.
+        assert_eq!(
+            split_cmd("my.exeptional.bat x"),
+            ("my.exeptional.bat".into(), "x".into())
+        );
+        assert_eq!(split_cmd("  "), (String::new(), String::new()));
+    }
+
+    #[test]
+    fn slot_kind_cycle() {
+        assert_eq!(next_of(&SLOTS, "6h"), "9h");
+        assert_eq!(next_of(&SLOTS, "10h"), "12h");
+        assert_eq!(next_of(&KINDS, "run"), "keys");
+        assert_eq!(next_of(&KINDS, "??"), "keys");
+        assert!(SLOTS.iter().all(|s| slot_of(s).is_some()));
+    }
+
+    #[test]
+    fn validate_and_clean() {
+        let mut p = defaults();
+        assert!(validate(&p, true).is_ok());
+        // Hàng trống được bỏ qua và bị xóa khi lưu.
+        p[0].actions.push(CustomAction::default());
+        assert!(validate(&p, true).is_ok());
+        assert_eq!(clean(&p)[0].actions.len(), 2);
+        p[1].actions.push(act("X", "6h", "keys", "Hyper+K"));
+        let e = validate(&p, false).unwrap_err();
+        assert_eq!(e.0, 1);
+        assert_eq!(e.1, "Row 3: invalid keys");
+        p[1].actions.pop();
+        p[2].actions.push(act("", "6h", "url", "a.com"));
+        assert!(validate(&p, true).unwrap_err().1.contains("thiếu tên nút"));
+        p[2].actions.pop();
+        p[2].name = "  ".into();
+        assert_eq!(validate(&p, true).unwrap_err().0, 2);
+        let c = clean(&[Profile {
+            name: " A ".into(),
+            apps: vec![" code.exe ".into(), "".into()],
+            actions: vec![
+                act(" Gh ", "6h", "url", " github.com "),
+                act("Mail", "6h", "url", "mailto:a@b.c"),
+            ],
+        }]);
+        assert_eq!(c[0].name, "A");
+        assert_eq!(c[0].apps, vec!["code.exe"]);
+        assert_eq!(c[0].actions[0].value, "https://github.com");
+        assert_eq!(c[0].actions[1].value, "mailto:a@b.c");
+        assert_eq!(
+            parse_apps("a.exe, b.exe;;c.exe"),
+            vec!["a.exe", "b.exe", "c.exe"]
+        );
     }
 
     #[test]

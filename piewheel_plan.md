@@ -71,6 +71,7 @@
 4. **`v1.0` — Context-Aware, Studio & Liên kết Dynamic Island**:
    - Cánh `6h` tự đổi nút theo `Chrome/Edge`, `VS Code`, `Explorer`.
    - Giao diện Studio (cài MSSV/Họ tên, mẫu tên, phím kích hoạt, `VI | EN`, Start with Windows).
+   - *Bổ sung sau v2.0:* Studio có tab **Profiles** (thêm/xóa/đặt mặc định profile, app tự kích hoạt, 6 hành động mỗi profile; lệnh `run` gõ chung 1 ô, tách bằng `profiles::split_cmd`).
    - Kênh IPC nhẹ (Win32 `WM_COPYDATA` / Named Pipe) gửi thông báo HUD sang `Dynamic-Island-Windows`.
    - Thiết lập `.github/workflows/ci.yml` và `release.yml` tự build Release `.exe`.
    - *Ghi chú triển khai:* cánh 6h nhận app theo tên `.exe` — Explorer → Nộp bài (chưa có MSSV thì mở Studio), trình duyệt (Chrome/Edge/Cốc Cốc/Firefox/Brave…) → Copy link tab (`Ctrl+L` → `Ctrl+C` → `Esc`), VS Code/Cursor → Format (`Shift+Alt+F`), app khác → Kính lúp. Studio mở từ tray (hoặc `piewheel.exe --studio`); Start with Windows ghi `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\PieWheel`.

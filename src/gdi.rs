@@ -68,14 +68,21 @@ pub fn round_rect(dc: HDC, r: RECT, radius: i32, fill: Option<Rgba>, border: Rgb
     }
 }
 
+/// UTF-16 kèm `0` cuối. Truyền `&buf[..len-1]` cho `DrawTextW`: chuỗi rỗng vẫn có con trỏ
+/// hợp lệ (Vec rỗng có con trỏ "treo" 0x2 → USER32 đọc vào là access violation).
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
 /// Vẽ chữ trong `r` với font và màu cho trước.
 pub fn text(dc: HDC, s: &str, mut r: RECT, f: HFONT, c: Rgba, flags: DRAW_TEXT_FORMAT) {
     unsafe {
         let old = SelectObject(dc, f);
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, colorref(c));
-        let mut buf: Vec<u16> = s.encode_utf16().collect();
-        DrawTextW(dc, &mut buf, &mut r, flags);
+        let mut buf = wide(s);
+        let n = buf.len() - 1;
+        DrawTextW(dc, &mut buf[..n], &mut r, flags);
         SelectObject(dc, old);
     }
 }
@@ -84,8 +91,9 @@ pub fn text(dc: HDC, s: &str, mut r: RECT, f: HFONT, c: Rgba, flags: DRAW_TEXT_F
 pub fn measure(dc: HDC, s: &str, mut r: RECT, f: HFONT, flags: DRAW_TEXT_FORMAT) -> RECT {
     unsafe {
         let old = SelectObject(dc, f);
-        let mut buf: Vec<u16> = s.encode_utf16().collect();
-        DrawTextW(dc, &mut buf, &mut r, flags | DT_CALCRECT);
+        let mut buf = wide(s);
+        let n = buf.len() - 1;
+        DrawTextW(dc, &mut buf[..n], &mut r, flags | DT_CALCRECT);
         SelectObject(dc, old);
     }
     r
@@ -135,5 +143,23 @@ mod tests {
         assert!(contains(&a, 0, 9) && !contains(&a, 10, 0));
         assert_eq!(union(a, rect(5, -2, 12, 3)), rect(0, -2, 12, 10));
         assert_eq!(inflate(a, 2), rect(-2, -2, 12, 12));
+    }
+
+    /// Chuỗi rỗng không được làm sập `DrawTextW` (Vec rỗng có con trỏ "treo").
+    #[test]
+    fn empty_text_is_safe() {
+        let b = crate::capture::Dib::new(64, 32).expect("dib");
+        let f = font(14, false);
+        use windows::Win32::Graphics::Gdi::{
+            DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
+        };
+        let flags = DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS;
+        for s in ["", "ok"] {
+            text(b.dc(), s, rect(0, 0, 64, 32), f, crate::theme::FG, flags);
+            let _ = measure(b.dc(), s, rect(0, 0, 64, 32), f, flags);
+        }
+        unsafe {
+            let _ = windows::Win32::Graphics::Gdi::DeleteObject(f);
+        }
     }
 }

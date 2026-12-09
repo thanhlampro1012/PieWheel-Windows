@@ -56,7 +56,11 @@ Chưa có MSSV thì PieWheel mở **Studio** để điền trước.
 
 Có 3 profile mặc định: **Học tập**, **Lập trình**, **Thiết kế**. Profile tự đổi theo app đang dùng (Word, VS Code, Figma…). Cuộn chuột ở tâm vòng tròn để đổi tay.
 
-Mỗi profile có thể thêm hành động riêng, hiện thành chip trên vòng phụ. Ví dụ trong `config.json`:
+Mỗi profile có thể thêm hành động riêng, hiện thành chip trên vòng phụ.
+
+**Sửa trong Studio → tab Profiles:** thêm / xóa / đặt profile mặc định, nhập tên app (`code.exe, chrome.exe`) và tối đa 6 hành động mỗi profile. Bấm chip *Cánh* / *Loại* để đổi; với loại *Chạy*, gõ lệnh kèm tham số trong 1 ô (đường dẫn có dấu cách đặt trong `"…"`). URL thiếu `https://` được tự thêm; lỗi (vd tổ hợp phím sai) hiện ở chân cửa sổ và không lưu.
+
+Hoặc sửa thẳng trong `config.json`:
 
 ```json
 { "label": "Chạy script", "slot": "6h", "kind": "run",
@@ -83,7 +87,9 @@ Nếu đang chạy [Dynamic-Island-Windows](https://github.com/thanhlampro1012/D
 ## Cài đặt & cấu hình
 
 - Tải `PieWheel-Windows-<version>-x64.exe` ở mục **Releases**, chạy trực tiếp (không cần cài).
-- Menu khay → **Studio** để điền MSSV / Họ tên, đổi mẫu tên, ngôn ngữ VI/EN, phím kích hoạt, khởi động cùng Windows.
+- Menu khay → **Studio**:
+  - tab *Chung*: MSSV / Họ tên, mẫu tên, ngôn ngữ VI/EN, phím kích hoạt, khởi động cùng Windows;
+  - tab *Profiles*: profile và hành động riêng.
 - Cấu hình đầy đủ: `%APPDATA%\PieWheel\config.json` (menu khay → *Mở config.json*).
 
 ## Build từ source
@@ -94,7 +100,7 @@ cargo clippy --all-targets -- -D warnings
 cargo build --release
 ```
 
-File chạy: `target\release\piewheel.exe`. Các cờ dev: `--self-test`, `--preview-sub` (`--preview-sub=6h`), `--studio`, `--overlay=lens`.
+File chạy: `target\release\piewheel.exe`. Các cờ dev: `--self-test`, `--preview-sub` (`--preview-sub=6h`), `--studio` (`--studio=profiles`), `--overlay=lens`.
 
 ## Giấy phép
 
