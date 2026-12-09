@@ -213,6 +213,23 @@ pub fn append_log(path: &Path, entry: LogEntry) -> Result<(), String> {
     fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
+/// Thư mục để mở nhanh từ lần nộp gần nhất: `_DaNop/` (nếu có) → thư mục chứa bài đã nộp.
+pub fn last_folder(log: &Path) -> Option<PathBuf> {
+    let list: Vec<LogEntry> = serde_json::from_str(&fs::read_to_string(log).ok()?).ok()?;
+    let last = list.last()?;
+    let to = Path::new(&last.to);
+    let dir = to.parent()?;
+    let candidates = [
+        last.archived
+            .as_deref()
+            .and_then(|a| Path::new(a).parent())
+            .map(Path::to_path_buf),
+        Some(dir.join(ARCHIVE_DIR)),
+        Some(dir.to_path_buf()),
+    ];
+    candidates.into_iter().flatten().find(|p| p.is_dir())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -335,6 +352,26 @@ mod tests {
         let list: Vec<LogEntry> = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
         assert_eq!(list.len(), LOG_MAX);
         assert_eq!(list.last().unwrap().time, format!("t{}", LOG_MAX + 4));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn last_folder_prefers_archive() {
+        let d = tmp("lastdir");
+        let log = d.join("log.json");
+        assert_eq!(last_folder(&log), None);
+        let entry = |to: &Path| LogEntry {
+            time: "t".into(),
+            from: vec![],
+            to: to.to_string_lossy().to_string(),
+            archived: None,
+        };
+        append_log(&log, entry(&d.join("a.pdf"))).unwrap();
+        assert_eq!(last_folder(&log), Some(d.clone()));
+        fs::create_dir_all(d.join("_DaNop")).unwrap();
+        assert_eq!(last_folder(&log), Some(d.join("_DaNop")));
+        append_log(&log, entry(&d.join("mat").join("b.pdf"))).unwrap();
+        assert_eq!(last_folder(&log), None);
         let _ = fs::remove_dir_all(&d);
     }
 }

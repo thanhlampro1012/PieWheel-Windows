@@ -897,6 +897,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     tray::CMD_CONFIG => tray::open_config(),
                     tray::CMD_STUDIO => studio::open(),
                     tray::CMD_LOG => tray::open_in_notepad(&submit_pro::log_path()),
+                    tray::CMD_SUBMITTED => {
+                        if let Some(d) = submit_pro::last_folder(&submit_pro::log_path()) {
+                            tray::open_folder(&d);
+                        }
+                    }
                     tray::CMD_EXPORT => tray::export_profiles(hwnd, vi),
                     tray::CMD_IMPORT if tray::import_profiles(hwnd, vi) => reload_config(),
                     _ => {}

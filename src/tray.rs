@@ -19,6 +19,7 @@ pub const CMD_STUDIO: usize = 1003;
 pub const CMD_LOG: usize = 1004;
 pub const CMD_EXPORT: usize = 1005;
 pub const CMD_IMPORT: usize = 1006;
+pub const CMD_SUBMITTED: usize = 1007;
 
 fn copy_wide(dst: &mut [u16], s: &str) {
     let w: Vec<u16> = s.encode_utf16().collect();
@@ -57,6 +58,25 @@ pub fn open_in_notepad(path: &std::path::Path) {
             w!("open"),
             w!("notepad.exe"),
             windows::core::PCWSTR(path.as_ptr()),
+            None,
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
+/// Mở thư mục bằng Explorer.
+pub fn open_folder(path: &std::path::Path) {
+    let path: Vec<u16> = path
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            windows::core::PCWSTR(path.as_ptr()),
+            None,
             None,
             SW_SHOWNORMAL,
         );
@@ -250,6 +270,14 @@ pub fn show_menu(hwnd: HWND, vi: bool) -> usize {
             w!("Submission log")
         };
         let _ = AppendMenuW(menu, MF_STRING, CMD_LOG, log_label);
+        let has_dir = crate::submit_pro::last_folder(&crate::submit_pro::log_path()).is_some();
+        let dir_label = if vi {
+            w!("Mở thư mục _DaNop (lần nộp gần nhất)")
+        } else {
+            w!("Open _DaNop folder (last submit)")
+        };
+        let flags = if has_dir { MF_STRING } else { MF_STRING | MF_GRAYED };
+        let _ = AppendMenuW(menu, flags, CMD_SUBMITTED, dir_label);
         let (ex, im) = if vi {
             (w!("Xuất profiles…"), w!("Nhập profiles…"))
         } else {
