@@ -73,6 +73,8 @@
    - Giao diện Studio (cài MSSV/Họ tên, mẫu tên, phím kích hoạt, `VI | EN`, Start with Windows).
    - Kênh IPC nhẹ (Win32 `WM_COPYDATA` / Named Pipe) gửi thông báo HUD sang `Dynamic-Island-Windows`.
    - Thiết lập `.github/workflows/ci.yml` và `release.yml` tự build Release `.exe`.
+   - *Ghi chú triển khai:* cánh 6h nhận app theo tên `.exe` — Explorer → Nộp bài (chưa có MSSV thì mở Studio), trình duyệt (Chrome/Edge/Cốc Cốc/Firefox/Brave…) → Copy link tab (`Ctrl+L` → `Ctrl+C` → `Esc`), VS Code/Cursor → Format (`Shift+Alt+F`), app khác → Kính lúp. Studio mở từ tray (hoặc `piewheel.exe --studio`); Start with Windows ghi `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\PieWheel`.
+   - *Giao thức IPC → Island (v1):* `WM_COPYDATA` gửi tới cửa sổ class `DynamicRustNativeIsland`, `dwData = 0x50574845` (`"PWHE"`), `lpData` = JSON UTF-8 `{"v":1,"app":"PieWheel","kind":"info"|"error","title":"…","body":"…"}`. Island hiện HUD xong trả `1`; trả `0`/không chạy → PieWheel tự hiện balloon tray. Phía Island cần thêm handler (làm ở repo `Dynamic-Island-Windows`).
 
 ---
 

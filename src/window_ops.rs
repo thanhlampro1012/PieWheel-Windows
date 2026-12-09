@@ -13,8 +13,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetClassNameW, GetForegroundWindow, GetLayeredWindowAttributes, GetWindowLongW,
-    GetWindowRect, IsIconic, IsWindow, IsWindowVisible, IsZoomed, SetLayeredWindowAttributes,
-    SetWindowLongW, SetWindowPos, ShowWindow, WindowFromPoint, GA_ROOT, GWL_EXSTYLE,
+    GetWindowRect, IsIconic, IsWindow, IsWindowVisible, IsZoomed, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetWindowLongW, GetWindowTextW, SetWindowPos, ShowWindow, WindowFromPoint, GA_ROOT, GWL_EXSTYLE,
     HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     SW_RESTORE, WS_EX_LAYERED, WS_EX_TOPMOST,
 };
@@ -60,6 +60,23 @@ pub fn target_at(x: i32, y: i32, own: HWND) -> Option<HWND> {
 
 pub fn is_valid(hwnd: HWND) -> bool {
     unsafe { IsWindow(hwnd).as_bool() }
+}
+
+/// Đưa cửa sổ đích lên foreground (trước khi gửi phím tắt cho nó).
+pub fn focus(hwnd: HWND) {
+    unsafe {
+        if GetForegroundWindow() == hwnd {
+            return;
+        }
+        crate::hook::send_mask_key();
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+pub fn title(hwnd: HWND) -> String {
+    let mut buf = [0u16; 512];
+    let n = unsafe { GetWindowTextW(hwnd, &mut buf) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 
 fn monitor_info(mon: HMONITOR) -> Option<MONITORINFO> {

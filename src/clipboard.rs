@@ -102,17 +102,20 @@ fn key(vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     }
 }
 
-fn send_ctrl(vk: VIRTUAL_KEY) {
+/// Gửi tổ hợp phím: nhấn lần lượt `mods`, bấm `vk`, rồi nhả theo thứ tự ngược.
+pub fn send_combo(mods: &[VIRTUAL_KEY], vk: VIRTUAL_KEY) {
     let up = KEYEVENTF_KEYUP;
-    let inputs = [
-        key(VK_CONTROL, Default::default()),
-        key(vk, Default::default()),
-        key(vk, up),
-        key(VK_CONTROL, up),
-    ];
+    let mut inputs: Vec<INPUT> = mods.iter().map(|m| key(*m, Default::default())).collect();
+    inputs.push(key(vk, Default::default()));
+    inputs.push(key(vk, up));
+    inputs.extend(mods.iter().rev().map(|m| key(*m, up)));
     unsafe {
         SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
     }
+}
+
+fn send_ctrl(vk: VIRTUAL_KEY) {
+    send_combo(&[VK_CONTROL], vk);
 }
 
 /// Chờ người dùng nhả Alt/Shift/Ctrl/Win (tối đa ~1s) để Ctrl+C không biến thành Ctrl+Alt+C.

@@ -4,21 +4,25 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod actions;
+mod autostart;
 mod caps;
 mod capture;
 mod card;
 mod clipboard;
 mod config;
+mod context;
 mod explorer;
 mod gdi;
 mod geometry;
 mod hook;
+mod island;
 mod layout;
 mod ocr;
 mod overlay;
 mod qr;
 mod renderer;
 mod spring;
+mod studio;
 mod submit;
 mod textops;
 mod theme;
@@ -103,6 +107,15 @@ pub(crate) fn schedule_idle_trim() {
     }
 }
 
+/// Studio vừa lưu cấu hình → nạp lại ngay (phím kích hoạt, ngôn ngữ…).
+pub(crate) fn reload_config() {
+    with_app(|a| {
+        a.cfg = config::load_config();
+        a.cfg_mtime = config_mtime();
+        apply_hook_config(&a.cfg);
+    });
+}
+
 fn trim_working_set() {
     unsafe {
         let _ = K32EmptyWorkingSet(GetCurrentProcess());
@@ -144,8 +157,8 @@ struct App {
     opened_at: Instant,
     sticky: bool,
     taskbar_created: u32,
-    /// Cửa sổ đích là File Explorer → cánh 6h thành "Nộp bài".
-    target_is_explorer: bool,
+    /// Loại app của cửa sổ đích → cánh 6h đổi hành động (Nộp bài / Copy link / Format / Kính lúp).
+    kind: context::AppKind,
     smart_sub: String,
     text_sub: String,
     /// Thời điểm sửa config.json lần cuối (để tự nạp lại khi người dùng sửa bằng Notepad).
@@ -176,7 +189,7 @@ impl App {
             opened_at: Instant::now(),
             sticky: false,
             taskbar_created: 0,
-            target_is_explorer: false,
+            kind: context::AppKind::Other,
             smart_sub: String::new(),
             text_sub: String::new(),
             cfg_mtime: config_mtime(),
@@ -238,19 +251,23 @@ impl App {
         self.target_opacity = self.target.map(window_ops::opacity_percent).unwrap_or(100);
         self.refresh_pin_sub();
         self.refresh_text_sub();
-        self.target_is_explorer = self.target.map(explorer::is_explorer).unwrap_or(false);
+        self.kind = self
+            .target
+            .map(context::detect)
+            .unwrap_or(context::AppKind::Other);
         let vi = self.cfg.is_vi();
-        self.smart_sub = if self.target_is_explorer {
-            actions::submit_preview(&self.cfg).unwrap_or_else(|| {
+        self.smart_sub = match self.kind {
+            context::AppKind::Explorer => actions::submit_preview(&self.cfg).unwrap_or_else(|| {
                 if vi {
                     "Chưa cài MSSV"
                 } else {
                     "Set ID first"
                 }
                 .to_string()
-            })
-        } else {
-            "HEX · px".to_string()
+            }),
+            context::AppKind::Browser => if vi { "Link tab này" } else { "This tab" }.to_string(),
+            context::AppKind::Code => "Shift+Alt+F".to_string(),
+            context::AppKind::Other => "HEX · px".to_string(),
         };
 
         let mon = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
@@ -362,7 +379,7 @@ impl App {
         // lọt vào ảnh chụp màn hình, rồi mở overlay khoanh vùng.
         let lens_mode = match slot {
             Slot::SnapLens => Some(overlay::Mode::Lens),
-            Slot::Smart if !self.target_is_explorer => Some(overlay::Mode::Pick),
+            Slot::Smart if self.kind == context::AppKind::Other => Some(overlay::Mode::Pick),
             _ => None,
         };
         if let Some(mode) = lens_mode {
@@ -389,9 +406,20 @@ impl App {
             }
             Slot::SnapLeft => window_ops::snap(target, layout::Side::Left),
             Slot::SnapRight => window_ops::snap(target, layout::Side::Right),
-            Slot::Smart if self.target_is_explorer => {
-                actions::spawn_submit(main, target.0 as isize, self.cfg.clone());
-            }
+            Slot::Smart => match self.kind {
+                context::AppKind::Explorer if actions::submit_preview(&self.cfg).is_none() => {
+                    // Chưa có MSSV → mở Studio để điền trước.
+                    studio::open();
+                }
+                context::AppKind::Explorer => {
+                    actions::spawn_submit(main, target.0 as isize, self.cfg.clone());
+                }
+                context::AppKind::Browser => {
+                    actions::spawn_browser_link(main, target.0 as isize, self.cfg.is_vi());
+                }
+                context::AppKind::Code => actions::spawn_code_format(target.0 as isize),
+                context::AppKind::Other => {}
+            },
             _ => {}
         }
     }
@@ -477,11 +505,14 @@ impl App {
         for (i, slot) in Slot::ALL.iter().enumerate() {
             labels[i] = match slot {
                 Slot::Pin if self.pinned => theme::unpin_label(vi),
-                Slot::Smart if self.target_is_explorer => theme::submit_label(vi),
-                Slot::Smart => theme::magnifier_label(vi),
+                Slot::Smart => theme::smart_label(self.kind, vi),
                 _ => theme::slot_label(*slot, vi),
             };
         }
+        let icons: [&str; 6] = std::array::from_fn(|i| match Slot::ALL[i] {
+            Slot::Smart => theme::smart_icon(self.kind),
+            s => theme::slot_icon(s),
+        });
         subs[Slot::SnapLens.index()] = Some("OCR · QR");
         subs[Slot::Smart.index()] = Some(self.smart_sub.as_str());
         subs[Slot::TextTools.index()] = Some(self.text_sub.as_str());
@@ -494,6 +525,7 @@ impl App {
             hover: std::array::from_fn(|i| self.hover[i].value),
             center_hover: self.center_hover.value,
             labels,
+            icons,
             sublabels: subs,
             pinned: self.pinned,
             available,
@@ -598,7 +630,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         actions::PW_NOTIFY => {
             if lparam.0 != 0 {
                 let n = Box::from_raw(lparam.0 as *mut actions::Notice);
-                tray::balloon(hwnd, &n.title, &n.body, n.error);
+                // Ưu tiên hiện trên Dynamic Island; Island không chạy/không nhận → balloon tray.
+                let island = with_app(|a| a.cfg.island_hud).unwrap_or(false)
+                    && island::send(hwnd, &n.title, &n.body, n.error);
+                if !island {
+                    tray::balloon(hwnd, &n.title, &n.body, n.error);
+                }
                 if n.error {
                     log_line(&format!("{}: {}", n.title, n.body));
                 }
@@ -615,7 +652,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             return LRESULT(0);
         }
         WM_TIMER if wparam.0 == TIMER_DEV_EXIT => {
-            if !overlay::is_open() && !card::is_open() {
+            if !overlay::is_open() && !card::is_open() && !studio::is_open() {
                 let _ = DestroyWindow(hwnd);
             }
             return LRESULT(0);
@@ -633,6 +670,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         let _ = DestroyWindow(hwnd);
                     }
                     tray::CMD_CONFIG => tray::open_config(),
+                    tray::CMD_STUDIO => studio::open(),
                     _ => {}
                 }
             }
@@ -692,6 +730,17 @@ fn create_window() -> Result<HWND, String> {
     }
 }
 
+fn dispatch(msg: &MSG) {
+    // Studio: Tab / Enter / Esc giữa các ô nhập.
+    if studio::pre_translate(msg) {
+        return;
+    }
+    unsafe {
+        let _ = TranslateMessage(msg);
+        DispatchMessageW(msg);
+    }
+}
+
 /// Vòng lặp chính: khi vòng tròn hiện thì render theo vsync (60–144Hz),
 /// khi ẩn thì ngủ hẳn trong `GetMessageW` (0% CPU/GPU).
 fn run_loop(self_test_frames: Option<u32>) -> i32 {
@@ -705,8 +754,7 @@ fn run_loop(self_test_frames: Option<u32>) -> i32 {
                     if msg.message == WM_QUIT {
                         return msg.wParam.0 as i32;
                     }
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
+                    dispatch(&msg);
                 }
             }
             with_app(|a| {
@@ -732,8 +780,7 @@ fn run_loop(self_test_frames: Option<u32>) -> i32 {
                 if r.0 <= 0 {
                     return msg.wParam.0 as i32;
                 }
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+                dispatch(&msg);
             }
         }
     }
@@ -769,6 +816,7 @@ fn self_test(hwnd: HWND) -> i32 {
 fn main() {
     let self_test_mode = std::env::args().any(|a| a == "--self-test");
     // Dev/smoke-test: mở thẳng overlay (không hook, không tray) — `--overlay=lens` | `--overlay=pick`.
+    let dev_studio = std::env::args().any(|a| a == "--studio");
     let dev_overlay = std::env::args().find_map(|a| match a.as_str() {
         "--overlay=lens" => Some(overlay::Mode::Lens),
         "--overlay=pick" => Some(overlay::Mode::Pick),
@@ -779,7 +827,7 @@ fn main() {
     }
 
     // Single instance (self-test được phép chạy song song).
-    let _mutex = if self_test_mode || dev_overlay.is_some() {
+    let _mutex = if self_test_mode || dev_overlay.is_some() || dev_studio {
         None
     } else {
         let m = unsafe { CreateMutexW(None, true, w!("Local\\PieWheel_SingleInstance")) };
@@ -806,6 +854,16 @@ fn main() {
 
     if self_test_mode {
         let code = self_test(hwnd);
+        shutdown();
+        std::process::exit(code);
+    }
+
+    if dev_studio {
+        studio::open();
+        unsafe {
+            SetTimer(hwnd, TIMER_DEV_EXIT, 500, None);
+        }
+        let code = run_loop(None);
         shutdown();
         std::process::exit(code);
     }

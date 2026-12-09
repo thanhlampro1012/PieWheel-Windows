@@ -1,5 +1,6 @@
 //! Bảng màu GitHub Dark Dimmed (đồng bộ với Dynamic-Island-Windows) + nhãn VI/EN.
 
+use crate::context::AppKind;
 use crate::geometry::Slot;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -76,14 +77,6 @@ pub fn slot_label(slot: Slot, vi: bool) -> &'static str {
     }
 }
 
-pub fn submit_label(vi: bool) -> &'static str {
-    if vi {
-        "Nộp bài"
-    } else {
-        "Submit"
-    }
-}
-
 pub fn unpin_label(vi: bool) -> &'static str {
     if vi {
         "Bỏ ghim"
@@ -92,12 +85,25 @@ pub fn unpin_label(vi: bool) -> &'static str {
     }
 }
 
-/// Cánh 6h khi cửa sổ đích không phải Explorer.
-pub fn magnifier_label(vi: bool) -> &'static str {
-    if vi {
-        "Kính lúp"
-    } else {
-        "Magnifier"
+/// Nhãn cánh 6h theo loại app của cửa sổ đích.
+pub fn smart_label(kind: AppKind, vi: bool) -> &'static str {
+    match (kind, vi) {
+        (AppKind::Explorer, true) => "Nộp bài",
+        (AppKind::Explorer, false) => "Submit",
+        (AppKind::Browser, _) => "Copy link",
+        (AppKind::Code, _) => "Format code",
+        (AppKind::Other, true) => "Kính lúp",
+        (AppKind::Other, false) => "Magnifier",
+    }
+}
+
+/// Icon cánh 6h theo loại app (Segoe MDL2 Assets).
+pub fn smart_icon(kind: AppKind) -> &'static str {
+    match kind {
+        AppKind::Explorer => "\u{E898}",
+        AppKind::Browser => "\u{E71B}",
+        AppKind::Code => "\u{E943}",
+        AppKind::Other => "\u{E71E}",
     }
 }
 

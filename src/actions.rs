@@ -6,10 +6,13 @@ use crate::card::CardData;
 use crate::config::AppConfig;
 use crate::textops::{self, TextMode};
 use crate::zipstore::DosTime;
-use crate::{clipboard, explorer, ocr, qr, submit};
+use crate::{clipboard, context, explorer, ocr, qr, submit, window_ops};
 use std::sync::atomic::{AtomicIsize, Ordering};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    VK_CONTROL, VK_ESCAPE, VK_F, VK_L, VK_MENU, VK_SHIFT,
+};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 /// Thông báo cho người dùng. `lParam` = `Box<Notice>` (bên nhận phải `Box::from_raw`).
@@ -192,6 +195,65 @@ pub fn spawn_text(main: isize, mode: TextMode, vi: bool) {
     });
 }
 
+/// Chuỗi copy từ thanh địa chỉ có phải link không (kể cả trang nội bộ `edge://`, `file:///`).
+pub fn looks_like_link(s: &str) -> bool {
+    let s = s.trim();
+    !s.is_empty()
+        && !s.contains(char::is_whitespace)
+        && (textops::is_url(s)
+            || ["file:", "chrome:", "edge:", "about:", "coccoc:", "brave:"]
+                .iter()
+                .any(|p| s.starts_with(p)))
+}
+
+/// Cánh 6h trên trình duyệt: copy link của tab đang mở (Ctrl+L → Ctrl+C → Esc).
+pub fn spawn_browser_link(main: isize, target: isize, vi: bool) {
+    std::thread::spawn(move || {
+        let hwnd = HWND(target as *mut _);
+        clipboard::wait_modifiers_released();
+        window_ops::focus(hwnd);
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        clipboard::send_combo(&[VK_CONTROL], VK_L);
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        let copied = clipboard::copy_selection();
+        clipboard::send_combo(&[], VK_ESCAPE);
+        let title = tr(vi, "Copy link", "Copy link");
+        match copied.filter(|u| looks_like_link(u)) {
+            Some(url) => {
+                let page = context::page_title(&window_ops::title(hwnd));
+                let body = if page.is_empty() {
+                    url.trim().to_string()
+                } else {
+                    format!("{page}
+{}", url.trim())
+                };
+                notify(main, tr(vi, "Đã copy link", "Link copied"), body, false);
+            }
+            None => notify(
+                main,
+                title,
+                tr(
+                    vi,
+                    "Không lấy được link từ thanh địa chỉ",
+                    "Couldn't read the address bar",
+                )
+                .into(),
+                true,
+            ),
+        }
+    });
+}
+
+/// Cánh 6h trong VS Code: Format Document (Shift+Alt+F).
+pub fn spawn_code_format(target: isize) {
+    std::thread::spawn(move || {
+        clipboard::wait_modifiers_released();
+        window_ops::focus(HWND(target as *mut _));
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        clipboard::send_combo(&[VK_SHIFT, VK_MENU], VK_F);
+    });
+}
+
 /// SnapLens: đọc QR trước (nhanh, chính xác tuyệt đối), không có thì OCR.
 /// Kết quả được copy sẵn vào clipboard và hiện thẻ cạnh con trỏ `at`.
 pub fn spawn_lens(main: isize, img: Image, at: (i32, i32), vi: bool) {
@@ -247,4 +309,18 @@ pub fn spawn_lens(main: isize, img: Image, at: (i32, i32), vi: bool) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn link_detection() {
+        assert!(looks_like_link("https://github.com/a?b=1"));
+        assert!(looks_like_link("edge://settings"));
+        assert!(looks_like_link("file:///C:/x.pdf"));
+        assert!(!looks_like_link("hello world"));
+        assert!(!looks_like_link(""));
+    }
 }

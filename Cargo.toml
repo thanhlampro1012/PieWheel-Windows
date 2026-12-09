@@ -1,6 +1,6 @@
 [package]
 name = "piewheel"
-version = "0.3.0"
+version = "1.0.0"
 description = "PieWheel — Radial menu kính mờ native Rust cho Windows 10/11 (Giữ → Hất → Thả)"
 license = "GPL-3.0-only"
 repository = "https://github.com/thanhlampro1012/PieWheel-Windows"
@@ -38,6 +38,7 @@ windows = { version = "0.58", features = [
     "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_System_Variant",

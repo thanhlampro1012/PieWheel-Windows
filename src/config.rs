@@ -34,6 +34,8 @@ pub struct AppConfig {
     pub submit_mode: SubmitMode,
     /// Chế độ Text Tools đang chọn (0 Dán thuần, 1 HOA/thường, 2 Bỏ dấu, 3 Format JSON).
     pub text_mode: usize,
+    /// Gửi thông báo lên Dynamic Island (nếu đang chạy) thay cho balloon khay hệ thống.
+    pub island_hud: bool,
 }
 
 impl Default for AppConfig {
@@ -51,6 +53,7 @@ impl Default for AppConfig {
             submit_template: "{MSSV}_{HoTen}".to_string(),
             submit_mode: SubmitMode::Rename,
             text_mode: 0,
+            island_hud: true,
         }
     }
 }
@@ -125,6 +128,7 @@ mod tests {
         assert!(!cfg.is_vi());
         assert_eq!(cfg.submit_mode, SubmitMode::Rename);
         assert_eq!(cfg.submit_template, "{MSSV}_{HoTen}");
+        assert!(cfg.island_hud);
     }
 
     #[test]

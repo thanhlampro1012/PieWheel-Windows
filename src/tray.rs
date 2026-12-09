@@ -1,4 +1,4 @@
-//! Icon khay hệ thống (tray) với menu tối giản: phiên bản + Thoát.
+//! Icon khay hệ thống (tray) với menu tối giản: phiên bản, Studio, config.json, Thoát.
 
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, POINT};
@@ -15,6 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 pub const WM_TRAY: u32 = WM_APP + 10;
 pub const CMD_QUIT: usize = 1001;
 pub const CMD_CONFIG: usize = 1002;
+pub const CMD_STUDIO: usize = 1003;
 
 fn copy_wide(dst: &mut [u16], s: &str) {
     let w: Vec<u16> = s.encode_utf16().collect();
@@ -97,10 +98,16 @@ pub fn show_menu(hwnd: HWND, vi: bool) -> usize {
             windows::core::PCWSTR(title.as_ptr()),
         );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-        let cfg_label = if vi {
-            w!("Mở cấu hình (MSSV, họ tên…)")
+        let studio = if vi {
+            w!("Studio — cài đặt…")
         } else {
-            w!("Open settings (ID, name…)")
+            w!("Studio — settings…")
+        };
+        let _ = AppendMenuW(menu, MF_STRING, CMD_STUDIO, studio);
+        let cfg_label = if vi {
+            w!("Mở config.json")
+        } else {
+            w!("Open config.json")
         };
         let _ = AppendMenuW(menu, MF_STRING, CMD_CONFIG, cfg_label);
         let quit = if vi { w!("Thoát") } else { w!("Quit") };

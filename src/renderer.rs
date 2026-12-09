@@ -58,6 +58,8 @@ pub struct WheelView<'a> {
     pub center_hover: f32,
     /// Nhãn từng cánh.
     pub labels: [&'a str; 6],
+    /// Icon từng cánh (Segoe MDL2 Assets).
+    pub icons: [&'a str; 6],
     /// Dòng phụ dưới nhãn (vd "75%", "Sắp có").
     pub sublabels: [Option<&'a str>; 6],
     /// Cánh 12h đang ở trạng thái đã ghim (vẽ viền accent).
@@ -486,7 +488,7 @@ impl Renderer {
                     fg
                 };
                 self.text(
-                    theme::slot_icon(*slot),
+                    v.icons[i],
                     &self.fmt_icon,
                     ix,
                     iy - 13.0,
