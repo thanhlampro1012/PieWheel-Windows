@@ -5,6 +5,8 @@
 //! - Hành động tự định nghĩa hiện thành chip trên vòng phụ của cánh `slot`:
 //!   `keys` (tổ hợp phím), `url`, `open` (file/thư mục), `run` (chạy lệnh ẩn console;
 //!   `args` nhận `{text}` = chữ đang bôi đen, `{file}` = file đang chọn trong Explorer).
+//!   Giá trị được escape để luôn là 1 tham số — nên dùng `powershell -File x.ps1 "{text}"`,
+//!   tránh `-Command "... {text}"` (khi đó chữ bôi đen thành code PowerShell).
 //! - Xuất / nhập `.json` để sao lưu hoặc chia sẻ cho bạn bè.
 
 use crate::geometry::Slot;
@@ -172,9 +174,50 @@ pub fn parse_keys(s: &str) -> Option<(Vec<VIRTUAL_KEY>, VIRTUAL_KEY)> {
     Some((mods, key))
 }
 
-/// Điền `{text}` / `{file}` vào tham số lệnh.
+/// Escape giá trị để nằm gọn trong 1 tham số theo quy tắc `CommandLineToArgvW` / MSVCRT:
+/// `"` → `\"` (nhân đôi các `\` đứng trước); `\` cuối được nhân đôi nếu ngay sau là `"` đóng.
+/// Nhờ vậy chữ bôi đen chứa `"` không phá được dấu nháy để chèn thêm tham số.
+fn escape_arg(v: &str, closing_quote: bool) -> String {
+    let mut out = String::with_capacity(v.len() + 8);
+    let mut slashes = 0usize;
+    for c in v.chars() {
+        match c {
+            '\\' => slashes += 1,
+            '"' => {
+                out.extend(std::iter::repeat_n('\\', slashes * 2 + 1));
+                out.push('"');
+                slashes = 0;
+            }
+            '\0' => {}
+            _ => {
+                out.extend(std::iter::repeat_n('\\', slashes));
+                out.push(c);
+                slashes = 0;
+            }
+        }
+    }
+    let n = if closing_quote { slashes * 2 } else { slashes };
+    out.extend(std::iter::repeat_n('\\', n));
+    out
+}
+
+/// Điền `{text}` / `{file}` vào tham số lệnh (đã escape an toàn, mỗi chỗ chỉ thay 1 lần).
 pub fn expand_args(args: &str, text: &str, file: &str) -> String {
-    args.replace("{text}", text).replace("{file}", file)
+    let mut out = String::with_capacity(args.len() + text.len() + file.len());
+    let mut rest = args;
+    loop {
+        let next = [("{text}", text), ("{file}", file)]
+            .into_iter()
+            .filter_map(|(k, v)| rest.find(k).map(|i| (i, k, v)))
+            .min_by_key(|(i, _, _)| *i);
+        let Some((i, k, v)) = next else {
+            out.push_str(rest);
+            return out;
+        };
+        out.push_str(&rest[..i]);
+        rest = &rest[i + k.len()..];
+        out.push_str(&escape_arg(v, rest.starts_with('"')));
+    }
 }
 
 pub fn export(path: &Path, profiles: &[Profile]) -> Result<(), String> {
@@ -250,6 +293,49 @@ mod tests {
             expand_args(r#"-c "{text}" "{file}""#, "abc", r"D:\a.py"),
             r#"-c "abc" "D:\a.py""#
         );
+        // Dấu nháy trong chữ bôi đen bị escape → vẫn là 1 tham số.
+        assert_eq!(
+            expand_args(r#"-File s.ps1 "{text}""#, r#"x" -evil "y"#, ""),
+            r#"-File s.ps1 "x\" -evil \"y""#
+        );
+        // `\` cuối trước dấu nháy đóng được nhân đôi; không có nháy thì giữ nguyên.
+        assert_eq!(expand_args(r#""{file}""#, "", r"D:\dir\"), r#""D:\dir\\""#);
+        assert_eq!(expand_args("{file}", "", r"D:\dir\"), r"D:\dir\");
+        // `\"` trong chữ → `\\\"`.
+        assert_eq!(expand_args("{text}", r#"a\"b"#, ""), r#"a\\\"b"#);
+        // Chữ chứa `{file}` không bị thay lần 2.
+        assert_eq!(expand_args("{text} {file}", "{file}", "F"), "{file} F");
+    }
+
+    /// Kiểm bằng chính bộ tách tham số của Windows.
+    #[test]
+    fn windows_parses_one_arg() {
+        use windows::Win32::UI::Shell::CommandLineToArgvW;
+        let argv = |cmd: &str| -> Vec<String> {
+            let w = windows::core::HSTRING::from(cmd);
+            let mut n = 0i32;
+            unsafe {
+                let p = CommandLineToArgvW(&w, &mut n);
+                assert!(!p.is_null());
+                let v = (0..n as usize)
+                    .map(|i| (*p.add(i)).to_string().unwrap())
+                    .collect();
+                let _ = windows::Win32::Foundation::LocalFree(windows::Win32::Foundation::HLOCAL(
+                    p as *mut _,
+                ));
+                v
+            }
+        };
+        for nasty in [
+            r#"x" -evil "y"#,
+            r#"a\"b"#,
+            r"tail\",
+            r#"" & calc & ""#,
+            "dòng 1\nđường \"2\"",
+        ] {
+            let cmd = format!("prog.exe -File s.ps1 {}", expand_args(r#""{text}""#, nasty, ""));
+            assert_eq!(argv(&cmd), vec!["prog.exe", "-File", "s.ps1", nasty], "{nasty}");
+        }
     }
 
     #[test]
