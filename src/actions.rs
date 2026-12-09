@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VK_CONTROL, VK_ESCAPE, VK_F, VK_L, VK_MENU, VK_SHIFT,
+    VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_F, VK_L, VK_MENU, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
@@ -134,7 +134,10 @@ pub fn spawn_submit(main: isize, explorer_hwnd: isize, cfg: AppConfig) {
                     &submit_pro::log_path(),
                     submit_pro::LogEntry {
                         time: when.stamp(),
-                        from: paths.iter().map(|p| p.to_string_lossy().to_string()).collect(),
+                        from: paths
+                            .iter()
+                            .map(|p| p.to_string_lossy().to_string())
+                            .collect(),
                         to: r.final_path.to_string_lossy().to_string(),
                         archived: r.archived.as_ref().map(|a| a.to_string_lossy().to_string()),
                     },
@@ -233,7 +236,7 @@ pub fn looks_like_link(s: &str) -> bool {
 }
 
 /// Cánh 6h trên trình duyệt: copy link của tab đang mở (Ctrl+L → Ctrl+C → Esc).
-pub fn spawn_browser_link(main: isize, target: isize, vi: bool) {
+pub fn spawn_browser_link(main: isize, target: isize, vi: bool, markdown: bool) {
     std::thread::spawn(move || {
         let hwnd = HWND(target as *mut _);
         clipboard::wait_modifiers_released();
@@ -247,11 +250,24 @@ pub fn spawn_browser_link(main: isize, target: isize, vi: bool) {
         match copied.filter(|u| looks_like_link(u)) {
             Some(url) => {
                 let page = context::page_title(&window_ops::title(hwnd));
+                if markdown {
+                    let md = markdown_link(&page, url.trim());
+                    clipboard::write_text(&md);
+                    return notify(
+                        main,
+                        tr(vi, "Đã copy link Markdown", "Markdown link copied"),
+                        md,
+                        false,
+                    );
+                }
                 let body = if page.is_empty() {
                     url.trim().to_string()
                 } else {
-                    format!("{page}
-{}", url.trim())
+                    format!(
+                        "{page}
+{}",
+                        url.trim()
+                    )
                 };
                 notify(main, tr(vi, "Đã copy link", "Link copied"), body, false);
             }
@@ -270,13 +286,87 @@ pub fn spawn_browser_link(main: isize, target: isize, vi: bool) {
     });
 }
 
-/// Cánh 6h trong VS Code: Format Document (Shift+Alt+F).
-pub fn spawn_code_format(target: isize) {
+/// `[tiêu đề](url)` — thoát `[` `]` trong tiêu đề.
+pub fn markdown_link(title: &str, url: &str) -> String {
+    let t = if title.trim().is_empty() {
+        url
+    } else {
+        title.trim()
+    };
+    let t = t.replace('[', "\\[").replace(']', "\\]");
+    format!("[{t}]({url})")
+}
+
+/// Gửi tổ hợp phím cho cửa sổ đích (đưa nó lên foreground trước).
+pub fn spawn_keys(target: isize, mods: Vec<VIRTUAL_KEY>, vk: VIRTUAL_KEY) {
     std::thread::spawn(move || {
         clipboard::wait_modifiers_released();
         window_ops::focus(HWND(target as *mut _));
         std::thread::sleep(std::time::Duration::from_millis(60));
-        clipboard::send_combo(&[VK_SHIFT, VK_MENU], VK_F);
+        clipboard::send_combo(&mods, vk);
+    });
+}
+
+/// Cánh 6h trong VS Code: Format Document (Shift+Alt+F).
+pub fn spawn_code_format(target: isize) {
+    spawn_keys(target, vec![VK_SHIFT, VK_MENU], VK_F);
+}
+
+/// Explorer: copy đường dẫn file đang chọn (mỗi file 1 dòng); không chọn gì → thư mục hiện tại.
+pub fn spawn_explorer_copy_path(main: isize, target: isize, vi: bool) {
+    std::thread::spawn(move || {
+        let _com = explorer::ComGuard::new();
+        let top = HWND(target as *mut _);
+        let paths = explorer::selected_paths(top)
+            .or_else(|_| explorer::current_folder(top).map(|p| vec![p]));
+        match paths {
+            Ok(p) => {
+                let text = p
+                    .iter()
+                    .map(|x| x.to_string_lossy().to_string())
+                    .collect::<Vec<_>>()
+                    .join("\r\n");
+                clipboard::write_text(&text);
+                notify(
+                    main,
+                    tr(vi, "Đã copy đường dẫn", "Path copied"),
+                    text,
+                    false,
+                );
+            }
+            Err(e) => notify(main, "Copy path", e, true),
+        }
+    });
+}
+
+/// Explorer: mở Windows Terminal (không có thì PowerShell) tại thư mục đang xem.
+pub fn spawn_explorer_terminal(main: isize, target: isize, vi: bool) {
+    std::thread::spawn(move || {
+        let _com = explorer::ComGuard::new();
+        let dir = match explorer::current_folder(HWND(target as *mut _)) {
+            Ok(d) => d,
+            Err(e) => return notify(main, "Terminal", e, true),
+        };
+        let wt = std::process::Command::new("wt.exe")
+            .arg("-d")
+            .arg(&dir)
+            .spawn();
+        if wt.is_err() {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+            if let Err(e) = std::process::Command::new("powershell.exe")
+                .current_dir(&dir)
+                .creation_flags(CREATE_NEW_CONSOLE)
+                .spawn()
+            {
+                notify(
+                    main,
+                    "Terminal",
+                    format!("{}: {e}", tr(vi, "Không mở được", "Couldn't open")),
+                    true,
+                );
+            }
+        }
     });
 }
 
@@ -355,5 +445,17 @@ mod tests {
         assert!(looks_like_link("file:///C:/x.pdf"));
         assert!(!looks_like_link("hello world"));
         assert!(!looks_like_link(""));
+    }
+
+    #[test]
+    fn markdown_links() {
+        assert_eq!(
+            markdown_link("Bài [1] - DSA", "https://x.vn/a"),
+            r"[Bài \[1\] - DSA](https://x.vn/a)"
+        );
+        assert_eq!(
+            markdown_link(" ", "https://x.vn"),
+            "[https://x.vn](https://x.vn)"
+        );
     }
 }

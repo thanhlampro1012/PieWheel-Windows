@@ -10,8 +10,19 @@ pub const DEAD_ZONE: f32 = 34.0;
 pub const INNER_R: f32 = 46.0;
 /// Bán kính ngoài của vành cánh (DIP).
 pub const OUTER_R: f32 = 132.0;
-/// Kích thước cửa sổ overlay (DIP), đủ chỗ cho hiệu ứng scale lò xo + viền.
-pub const WINDOW_DIP: f32 = 320.0;
+/// Kích thước cửa sổ overlay (DIP), đủ chỗ cho vòng phụ + hiệu ứng scale lò xo.
+pub const WINDOW_DIP: f32 = 470.0;
+/// Bán kính tâm các chip vòng phụ (DIP).
+pub const SUB_R: f32 = 182.0;
+/// Bắt đầu vùng chọn chip (ra ngoài vành cánh một chút).
+pub const SUB_R_IN: f32 = OUTER_R + 10.0;
+/// Góc giữa 2 chip kề nhau (độ).
+pub const SUB_STEP: f32 = 30.0;
+/// Kích thước chip (DIP).
+pub const CHIP_W: f32 = 96.0;
+pub const CHIP_H: f32 = 30.0;
+/// Giữ yên trên 1 cánh bao lâu thì bung vòng phụ (ms).
+pub const SUB_DWELL_MS: u64 = 220;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Slot {
@@ -95,9 +106,62 @@ pub fn polar(cx: f32, cy: f32, r: f32, deg: f32) -> (f32, f32) {
     (cx + r * rad.sin(), cy - r * rad.cos())
 }
 
+/// Góc đồng hồ của `n` chip, xếp đều quanh góc cánh `center`.
+pub fn chip_angles(center: f32, n: usize) -> Vec<f32> {
+    let mid = (n as f32 - 1.0) / 2.0;
+    (0..n)
+        .map(|i| (center + (i as f32 - mid) * SUB_STEP).rem_euclid(360.0))
+        .collect()
+}
+
+/// Chip đang được trỏ khi vòng phụ của cánh có góc `center` đang mở.
+/// Chỉ tính khi con trỏ đã ra ngoài `SUB_R_IN`.
+pub fn sub_hit(dx: f32, dy: f32, center: f32, n: usize) -> Option<usize> {
+    if n == 0 || (dx * dx + dy * dy).sqrt() < SUB_R_IN {
+        return None;
+    }
+    let a = clock_angle(dx, dy);
+    let diff = |b: f32| {
+        let d = (a - b).rem_euclid(360.0);
+        d.min(360.0 - d)
+    };
+    chip_angles(center, n)
+        .into_iter()
+        .enumerate()
+        .map(|(i, b)| (i, diff(b)))
+        .filter(|(_, d)| *d <= SUB_STEP * 0.75)
+        .min_by(|x, y| x.1.total_cmp(&y.1))
+        .map(|(i, _)| i)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chips_fan_around_slot() {
+        let a = chip_angles(0.0, 3);
+        assert_eq!(a, vec![330.0, 0.0, 30.0]);
+        assert_eq!(chip_angles(180.0, 4), vec![135.0, 165.0, 195.0, 225.0]);
+        // Chip vẫn nằm gọn trong cửa sổ.
+        const { assert!(SUB_R + CHIP_W / 2.0 < WINDOW_DIP / 2.0) };
+    }
+
+    #[test]
+    fn sub_hit_picks_nearest_chip() {
+        let at = |r: f32, deg: f32| polar(0.0, 0.0, r, deg);
+        // Còn trong vành cánh → không chọn chip.
+        let (x, y) = at(OUTER_R - 5.0, 0.0);
+        assert_eq!(sub_hit(x, y, 0.0, 3), None);
+        let (x, y) = at(SUB_R, 28.0);
+        assert_eq!(sub_hit(x, y, 0.0, 3), Some(2));
+        let (x, y) = at(SUB_R + 60.0, 335.0);
+        assert_eq!(sub_hit(x, y, 0.0, 3), Some(0));
+        // Quá xa chip ngoài cùng.
+        let (x, y) = at(SUB_R, 90.0);
+        assert_eq!(sub_hit(x, y, 0.0, 3), None);
+        assert_eq!(sub_hit(x, y, 0.0, 0), None);
+    }
 
     #[test]
     fn center_is_cancel() {

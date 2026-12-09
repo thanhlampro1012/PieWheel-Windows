@@ -15,10 +15,10 @@ use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateSolidBrush, DeleteObject, EndPaint, GetMonitorInfoW,
-    InvalidateRect, MonitorFromPoint, SetBkColor, SetTextColor, DT_CENTER, DT_END_ELLIPSIS,
-    DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, HBRUSH, HDC, HFONT, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SRCCOPY,
+    BeginPaint, BitBlt, CreateSolidBrush, DeleteObject, EndPaint, GetMonitorInfoW, InvalidateRect,
+    MonitorFromPoint, SetBkColor, SetTextColor, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
+    DT_RIGHT, DT_SINGLELINE, DT_VCENTER, HBRUSH, HDC, HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    PAINTSTRUCT, SRCCOPY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -29,9 +29,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
     GetWindowTextLengthW, GetWindowTextW, IsDialogMessageW, LoadCursorW, RegisterClassExW,
     SendMessageW, SetForegroundWindow, ShowWindow, HMENU, HTCAPTION, HTCLIENT, IDC_ARROW, MSG,
-    SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WM_SETFONT,
-    WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+    SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
+    WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WM_SETFONT, WNDCLASSEXW,
+    WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 
 // Hằng số của EDIT control (nằm trong feature Win32_UI_Controls — khai báo tay cho gọn).
@@ -85,9 +85,17 @@ fn tog_label(t: Tog, vi: bool) -> &'static str {
         Tog::Caps => tr(vi, "Giữ CapsLock", "Hold CapsLock"),
         Tog::AltRight => tr(vi, "Giữ Alt + chuột phải", "Hold Alt + right click"),
         Tog::AltQ => tr(vi, "Giữ Alt + Q", "Hold Alt + Q"),
-        Tog::Fullscreen => tr(vi, "Không mở khi đang toàn màn hình", "Ignore in fullscreen apps"),
+        Tog::Fullscreen => tr(
+            vi,
+            "Không mở khi đang toàn màn hình",
+            "Ignore in fullscreen apps",
+        ),
         Tog::Autostart => tr(vi, "Khởi động cùng Windows", "Start with Windows"),
-        Tog::Island => tr(vi, "Thông báo qua Dynamic Island", "Notify via Dynamic Island"),
+        Tog::Island => tr(
+            vi,
+            "Thông báo qua Dynamic Island",
+            "Notify via Dynamic Island",
+        ),
     }
 }
 
@@ -148,7 +156,10 @@ fn layout(k: f32) -> Layout {
         hint: r(lx, 88.0 + 2.0 * 62.0 + 58.0, col, 18.0),
         preview: r(lx, 88.0 + 2.0 * 62.0 + 78.0, col, 20.0),
         mode_label: r(lx, 318.0, col, 18.0),
-        modes: [r(lx, 338.0, col / 2.0, 34.0), r(lx + col / 2.0, 338.0, col / 2.0, 34.0)],
+        modes: [
+            r(lx, 338.0, col / 2.0, 34.0),
+            r(lx + col / 2.0, 338.0, col / 2.0, 34.0),
+        ],
         toggles,
         lang_label: r(rx, 266.0, col - seg_w, 34.0),
         langs: [
@@ -159,7 +170,12 @@ fn layout(k: f32) -> Layout {
         open_json: r(PAD, footer, 150.0, 34.0),
         cancel: r(W - PAD - 96.0 * 2.0 - 10.0, footer, 96.0, 34.0),
         save: r(W - PAD - 96.0, footer, 96.0, 34.0),
-        status: r(PAD + 160.0, footer, W - PAD * 2.0 - 160.0 - 96.0 * 2.0 - 20.0, 34.0),
+        status: r(
+            PAD + 160.0,
+            footer,
+            W - PAD * 2.0 - 160.0 - 96.0 * 2.0 - 20.0,
+            34.0,
+        ),
     }
 }
 
@@ -308,14 +324,32 @@ impl Studio {
         let vi = self.vi();
         match actions::submit_preview(&self.cfg) {
             Some(n) => format!("→ {n}.pdf"),
-            None => tr(vi, "→ Nhập MSSV để xem trước tên file", "→ Enter your ID to preview")
-                .to_string(),
+            None => tr(
+                vi,
+                "→ Nhập MSSV để xem trước tên file",
+                "→ Enter your ID to preview",
+            )
+            .to_string(),
         }
     }
 
-    fn segment(&self, dc: HDC, rects: &[RECT; 2], labels: [&str; 2], selected: usize, hot: [bool; 2]) {
+    fn segment(
+        &self,
+        dc: HDC,
+        rects: &[RECT; 2],
+        labels: [&str; 2],
+        selected: usize,
+        hot: [bool; 2],
+    ) {
         let outer = gdi::union(rects[0], rects[1]);
-        gdi::round_rect(dc, outer, self.px(10.0), Some(theme::CARD), theme::BORDER, 1);
+        gdi::round_rect(
+            dc,
+            outer,
+            self.px(10.0),
+            Some(theme::CARD),
+            theme::BORDER,
+            1,
+        );
         for i in 0..2 {
             let r = gdi::inflate(rects[i], -self.px(3.0));
             if i == selected {
@@ -373,14 +407,35 @@ impl Studio {
         gdi::fill(dc, client, theme::BG);
 
         // Tiêu đề + phiên bản.
-        gdi::text(dc, "PieWheel Studio", l.title, self.font_title, theme::FG, flags);
+        gdi::text(
+            dc,
+            "PieWheel Studio",
+            l.title,
+            self.font_title,
+            theme::FG,
+            flags,
+        );
         let ver = format!("v{}", env!("CARGO_PKG_VERSION"));
         let mut vr = l.title;
         vr.right = l.close.left - self.px(8.0);
-        gdi::text(dc, &ver, vr, self.font_small, theme::FG_MUTED, flags | DT_RIGHT);
+        gdi::text(
+            dc,
+            &ver,
+            vr,
+            self.font_small,
+            theme::FG_MUTED,
+            flags | DT_RIGHT,
+        );
         let close_hot = self.hover == Some(Item::Close);
         if close_hot {
-            gdi::round_rect(dc, l.close, self.px(8.0), Some(theme::DANGER), theme::DANGER, 1);
+            gdi::round_rect(
+                dc,
+                l.close,
+                self.px(8.0),
+                Some(theme::DANGER),
+                theme::DANGER,
+                1,
+            );
         }
         gdi::text(
             dc,
@@ -406,7 +461,14 @@ impl Studio {
             tr(vi, "Mẫu tên file", "File name template"),
         ];
         for i in 0..3 {
-            gdi::text(dc, names[i], l.field_labels[i], self.font_small, theme::FG, flags);
+            gdi::text(
+                dc,
+                names[i],
+                l.field_labels[i],
+                self.font_small,
+                theme::FG,
+                flags,
+            );
             let border = if self.focused == Some(i) {
                 theme::ACCENT
             } else {
@@ -422,7 +484,14 @@ impl Studio {
             theme::FG_MUTED,
             flags,
         );
-        gdi::text(dc, &self.preview_text(), l.preview, self.font, theme::ACCENT, flags);
+        gdi::text(
+            dc,
+            &self.preview_text(),
+            l.preview,
+            self.font,
+            theme::ACCENT,
+            flags,
+        );
 
         gdi::text(
             dc,
@@ -455,7 +524,14 @@ impl Studio {
             }
             let mut tr_ = *r;
             tr_.left += self.px(10.0);
-            gdi::text(dc, tog_label(*t, vi), tr_, self.font_small, theme::FG, flags);
+            gdi::text(
+                dc,
+                tog_label(*t, vi),
+                tr_,
+                self.font_small,
+                theme::FG,
+                flags,
+            );
             let on = self.toggle_value(*t);
             let (sw, sh) = (self.px(38.0), self.px(20.0));
             let sx = r.right - self.px(10.0) - sw;
@@ -468,7 +544,11 @@ impl Studio {
             };
             gdi::round_rect(dc, pill, sh, Some(fill), border, 1);
             let kn = sh - self.px(8.0);
-            let kx = if on { sx + sw - self.px(4.0) - kn } else { sx + self.px(4.0) };
+            let kx = if on {
+                sx + sw - self.px(4.0) - kn
+            } else {
+                sx + self.px(4.0)
+            };
             let knob = gdi::rect(kx, sy + self.px(4.0), kx + kn, sy + self.px(4.0) + kn);
             let kc = if on {
                 Rgba::hex(0xffffff, 1.0)
@@ -517,7 +597,14 @@ impl Studio {
             flags | DT_LEFT,
         );
         if !self.status.is_empty() {
-            gdi::text(dc, &self.status, l.status, self.font_small, theme::DANGER, flags);
+            gdi::text(
+                dc,
+                &self.status,
+                l.status,
+                self.font_small,
+                theme::DANGER,
+                flags,
+            );
         }
         self.button(
             dc,
@@ -658,10 +745,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let mut wr = RECT::default();
                 let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut wr);
                 let (x, y) = (p.x - wr.left, p.y - wr.top);
-                let drag = with_studio(|s| {
-                    y < s.px(56.0) && !gdi::contains(&s.lay.close, x, y)
-                })
-                .unwrap_or(false);
+                let drag = with_studio(|s| y < s.px(56.0) && !gdi::contains(&s.lay.close, x, y))
+                    .unwrap_or(false);
                 if drag {
                     return LRESULT(HTCAPTION as isize);
                 }

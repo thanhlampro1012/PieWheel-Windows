@@ -80,6 +80,18 @@ enum Finish {
 
 thread_local! {
     static OV: RefCell<Option<Overlay>> = const { RefCell::new(None) };
+    /// Lần khoanh vùng này chỉ để ghim ảnh (chip "Ghim vùng"), không OCR.
+    static PIN_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Khoanh vùng rồi ghim ảnh nổi luôn.
+pub fn start_pin(vi: bool) -> Result<(), String> {
+    PIN_ONLY.with(|c| c.set(true));
+    let r = start(Mode::Lens, vi);
+    if r.is_err() {
+        PIN_ONLY.with(|c| c.set(false));
+    }
+    r
 }
 
 fn with_ov<R>(f: impl FnOnce(&mut Overlay) -> R) -> Option<R> {
@@ -531,9 +543,13 @@ fn finish(f: Finish) {
     }
     match f {
         Finish::Cancel => {}
+        Finish::Lens(img, _, origin) if PIN_ONLY.with(|c| c.get()) => {
+            crate::pin::show(&img, origin);
+        }
         Finish::Lens(img, at, origin) => actions::spawn_lens(main, img, at, origin, vi),
         Finish::Color(data) => card::show(data, vi),
     }
+    PIN_ONLY.with(|c| c.set(false));
     crate::schedule_idle_trim();
 }
 

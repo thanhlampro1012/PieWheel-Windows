@@ -4,8 +4,7 @@ use crate::explorer;
 use windows::core::PWSTR;
 use windows::Win32::Foundation::{CloseHandle, HWND};
 use windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 
@@ -27,8 +26,8 @@ pub fn classify(exe: &str) -> AppKind {
     match exe.as_str() {
         "explorer.exe" => AppKind::Explorer,
         // `browser.exe` = Cốc Cốc (rất phổ biến ở Việt Nam).
-        "chrome.exe" | "msedge.exe" | "brave.exe" | "firefox.exe" | "opera.exe"
-        | "vivaldi.exe" | "browser.exe" | "arc.exe" | "zen.exe" => AppKind::Browser,
+        "chrome.exe" | "msedge.exe" | "brave.exe" | "firefox.exe" | "opera.exe" | "vivaldi.exe"
+        | "browser.exe" | "arc.exe" | "zen.exe" => AppKind::Browser,
         "code.exe" | "code - insiders.exe" | "vscodium.exe" | "cursor.exe" | "windsurf.exe" => {
             AppKind::Code
         }
@@ -47,13 +46,9 @@ pub fn exe_name(hwnd: HWND) -> Option<String> {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = [0u16; 1024];
         let mut len = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(
-            h,
-            PROCESS_NAME_WIN32,
-            PWSTR(buf.as_mut_ptr()),
-            &mut len,
-        )
-        .is_ok();
+        let ok =
+            QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
+                .is_ok();
         let _ = CloseHandle(h);
         if !ok {
             return None;

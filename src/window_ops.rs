@@ -13,10 +13,10 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetClassNameW, GetForegroundWindow, GetLayeredWindowAttributes, GetWindowLongW,
-    GetWindowRect, IsIconic, IsWindow, IsWindowVisible, IsZoomed, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetWindowLongW, GetWindowTextW, SetWindowPos, ShowWindow, WindowFromPoint, GA_ROOT, GWL_EXSTYLE,
-    HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SW_RESTORE, WS_EX_LAYERED, WS_EX_TOPMOST,
+    GetWindowRect, GetWindowTextW, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongW, SetWindowPos, ShowWindow,
+    WindowFromPoint, GA_ROOT, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE, WS_EX_LAYERED, WS_EX_TOPMOST,
 };
 
 thread_local! {
@@ -70,6 +70,24 @@ pub fn focus(hwnd: HWND) {
         }
         crate::hook::send_mask_key();
         let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+/// Phóng to (đang phóng to thì trả về kích thước cũ).
+pub fn toggle_maximize(hwnd: HWND) {
+    unsafe {
+        let cmd = if IsZoomed(hwnd).as_bool() {
+            SW_RESTORE
+        } else {
+            windows::Win32::UI::WindowsAndMessaging::SW_MAXIMIZE
+        };
+        let _ = ShowWindow(hwnd, cmd);
+    }
+}
+
+pub fn minimize(hwnd: HWND) {
+    unsafe {
+        let _ = ShowWindow(hwnd, windows::Win32::UI::WindowsAndMessaging::SW_MINIMIZE);
     }
 }
 

@@ -32,9 +32,7 @@ pub fn template_for<'a>(
         .iter()
         .filter(|(k, v)| {
             let k = norm(k);
-            !k.is_empty()
-                && !v.trim().is_empty()
-                && (d == k || d.starts_with(&format!("{k}\\")))
+            !k.is_empty() && !v.trim().is_empty() && (d == k || d.starts_with(&format!("{k}\\")))
         })
         .max_by_key(|(k, _)| norm(k).len())
         .map(|(_, v)| v.as_str())
@@ -112,7 +110,9 @@ impl Problem {
             (Problem::Locked(n), true) => {
                 format!("\"{n}\" đang mở trong app khác (Word/PDF…) — đóng file rồi nộp lại")
             }
-            (Problem::Locked(n), false) => format!("\"{n}\" is open in another app — close it first"),
+            (Problem::Locked(n), false) => {
+                format!("\"{n}\" is open in another app — close it first")
+            }
             (Problem::TooBig { mb, limit }, true) => {
                 format!("Bài nặng {mb:.1} MB, vượt giới hạn {limit} MB (đổi trong config.json)")
             }
@@ -231,8 +231,14 @@ mod tests {
         rules.insert(r"d:\hoc\DSA\".to_string(), "{MSSV}_Lab{N}".to_string());
         rules.insert(r"D:\Trong".to_string(), "  ".to_string());
         let g = "{MSSV}_{HoTen}";
-        assert_eq!(template_for(&rules, g, Path::new(r"D:\Hoc\DSA\Tuan3")), "{MSSV}_Lab{N}");
-        assert_eq!(template_for(&rules, g, Path::new(r"D:\Hoc\BaoCao")), "{MSSV}");
+        assert_eq!(
+            template_for(&rules, g, Path::new(r"D:\Hoc\DSA\Tuan3")),
+            "{MSSV}_Lab{N}"
+        );
+        assert_eq!(
+            template_for(&rules, g, Path::new(r"D:\Hoc\BaoCao")),
+            "{MSSV}"
+        );
         assert_eq!(template_for(&rules, g, Path::new(r"D:\HocKy2")), g);
         assert_eq!(template_for(&rules, g, Path::new(r"D:\Trong")), g);
     }
@@ -244,7 +250,11 @@ mod tests {
         fs::write(d.join("22_Lab1.pdf"), b"x").unwrap();
         fs::write(d.join("22_lab2.zip"), b"x").unwrap();
         fs::create_dir_all(d.join(ARCHIVE_DIR)).unwrap();
-        fs::write(d.join(ARCHIVE_DIR).join("22_Lab7_2026-12-09_0851.pdf"), b"x").unwrap();
+        fs::write(
+            d.join(ARCHIVE_DIR).join("22_Lab7_2026-12-09_0851.pdf"),
+            b"x",
+        )
+        .unwrap();
         // Không khớp mẫu → bỏ qua.
         fs::write(d.join("22_Lab99x.pdf"), b"x").unwrap();
         fs::write(d.join("23_Lab50.pdf"), b"x").unwrap();
@@ -296,9 +306,12 @@ mod tests {
                 Some(Problem::Locked("bai.docx".into()))
             );
         }
-        assert!(Problem::TooBig { mb: 25.0, limit: 20 }
-            .message(true)
-            .contains("20 MB"));
+        assert!(Problem::TooBig {
+            mb: 25.0,
+            limit: 20
+        }
+        .message(true)
+        .contains("20 MB"));
         let _ = fs::remove_dir_all(&d);
     }
 

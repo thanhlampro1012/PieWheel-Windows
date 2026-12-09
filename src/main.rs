@@ -26,6 +26,7 @@ mod spring;
 mod studio;
 mod submit;
 mod submit_pro;
+mod subs;
 mod table;
 mod textops;
 mod theme;
@@ -34,7 +35,7 @@ mod window_ops;
 mod zipstore;
 
 use config::AppConfig;
-use geometry::{Slot, OUTER_R, WINDOW_DIP};
+use geometry::{Slot, SUB_R, WINDOW_DIP};
 use renderer::{Renderer, WheelView};
 use spring::Spring;
 use std::cell::RefCell;
@@ -166,6 +167,17 @@ struct App {
     text_sub: String,
     /// Thời điểm sửa config.json lần cuối (để tự nạp lại khi người dùng sửa bằng Notepad).
     cfg_mtime: Option<std::time::SystemTime>,
+    /// Cánh đang được giữ yên (để bung vòng phụ) + từ lúc nào.
+    dwell: Option<(Slot, Instant)>,
+    /// Vòng phụ đang mở: cánh + danh sách chip.
+    sub_slot: Option<Slot>,
+    sub_items: Vec<subs::SubItem>,
+    /// Chip đang được trỏ.
+    sub_current: Option<usize>,
+    sub_open: Spring,
+    sub_hover: Vec<Spring>,
+    /// `--preview-sub`: giữ nguyên hover (không đọc con trỏ) để chụp màn hình vòng phụ.
+    frozen: bool,
 }
 
 impl App {
@@ -196,6 +208,13 @@ impl App {
             smart_sub: String::new(),
             text_sub: String::new(),
             cfg_mtime: config_mtime(),
+            dwell: None,
+            sub_slot: None,
+            sub_items: Vec::new(),
+            sub_current: None,
+            sub_open: Spring::new(0.0, 520.0, 34.0),
+            sub_hover: Vec::new(),
+            frozen: false,
         }
     }
 
@@ -287,7 +306,8 @@ impl App {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
-        let margin = ((OUTER_R + 10.0) * self.k()) as i32;
+        // Chừa chỗ cho vòng phụ để chip không bị cắt ở mép màn hình.
+        let margin = ((SUB_R + 24.0) * self.k()) as i32;
         let (mut cx, mut cy) = (x, y);
         if unsafe { GetMonitorInfoW(mon, &mut mi) }.as_bool() {
             let m = mi.rcMonitor;
@@ -308,6 +328,8 @@ impl App {
         self.sticky = false;
         self.opened_at = Instant::now();
         self.current = None;
+        self.close_sub();
+        self.dwell = None;
         self.scale.snap_to(0.82);
         self.scale.target = 1.0;
         self.opacity.snap_to(0.0);
@@ -375,7 +397,19 @@ impl App {
             hook::set_sticky();
             return;
         }
+        // Đang trỏ vào chip của vòng phụ → chạy hành động con.
+        let chip = self
+            .sub_slot
+            .zip(self.sub_current)
+            .and_then(|(_, i)| self.sub_items.get(i))
+            .map(|it| it.action);
         self.begin_close();
+        if let Some(a) = chip {
+            self.close_sub();
+            self.run_sub(a);
+            return;
+        }
+        self.close_sub();
         let Some(slot) = chosen else { return };
         let main = self.hwnd.0 as isize;
         // SnapLens / kính lúp: ẩn vòng tròn ngay (không chờ hiệu ứng mờ dần) để nó không
@@ -418,7 +452,7 @@ impl App {
                     actions::spawn_submit(main, target.0 as isize, self.cfg.clone());
                 }
                 context::AppKind::Browser => {
-                    actions::spawn_browser_link(main, target.0 as isize, self.cfg.is_vi());
+                    actions::spawn_browser_link(main, target.0 as isize, self.cfg.is_vi(), false);
                 }
                 context::AppKind::Code => actions::spawn_code_format(target.0 as isize),
                 context::AppKind::Other => {}
@@ -466,6 +500,9 @@ impl App {
     }
 
     fn update_hover(&mut self) {
+        if self.frozen {
+            return;
+        }
         let mut p = POINT::default();
         if unsafe { GetCursorPos(&mut p) }.is_err() {
             return;
@@ -473,7 +510,112 @@ impl App {
         let k = self.k();
         let dx = (p.x - self.center.0) as f32 / k;
         let dy = (p.y - self.center.1) as f32 / k;
-        self.current = geometry::hit_test(dx, dy);
+        let main = geometry::hit_test(dx, dy);
+        let inside_ring = (dx * dx + dy * dy).sqrt() <= geometry::SUB_R_IN;
+
+        if let Some(s) = self.sub_slot {
+            let hit = geometry::sub_hit(dx, dy, s.angle(), self.sub_items.len());
+            if hit.is_some() {
+                self.current = Some(s);
+                self.sub_current = hit;
+                return;
+            }
+            self.sub_current = None;
+            if main != Some(s) {
+                // Rời sang cánh khác → đóng vòng phụ, bắt đầu đếm giữ yên cho cánh mới.
+                self.close_sub();
+                self.dwell = main.map(|m| (m, Instant::now()));
+            }
+            self.current = main;
+            return;
+        }
+
+        self.current = main;
+        match (main, self.dwell) {
+            (Some(c), Some((d, t))) if c == d => {
+                let held = t.elapsed() >= std::time::Duration::from_millis(geometry::SUB_DWELL_MS);
+                if held && inside_ring && !self.closing {
+                    self.open_sub(c);
+                }
+            }
+            (Some(c), _) => self.dwell = Some((c, Instant::now())),
+            (None, _) => self.dwell = None,
+        }
+    }
+
+    fn open_sub(&mut self, slot: Slot) {
+        let has_target = self.target.is_some();
+        let items: Vec<subs::SubItem> = subs::items_for(slot, self.kind, self.cfg.is_vi())
+            .into_iter()
+            .filter(|it| has_target || !subs::needs_target(it.action))
+            .collect();
+        if items.len() < 2 {
+            // Không có vòng phụ → không thử lại cho tới khi đổi cánh.
+            self.dwell = Some((slot, Instant::now() + std::time::Duration::from_secs(3600)));
+            return;
+        }
+        let spring = Spring::new(0.0, 520.0, 30.0);
+        self.sub_hover = vec![spring; items.len()];
+        self.sub_items = items;
+        self.sub_slot = Some(slot);
+        self.sub_current = None;
+        self.sub_open.snap_to(0.0);
+        self.sub_open.target = 1.0;
+    }
+
+    fn close_sub(&mut self) {
+        self.sub_slot = None;
+        self.sub_items.clear();
+        self.sub_hover.clear();
+        self.sub_current = None;
+        self.sub_open.snap_to(0.0);
+    }
+
+    /// Chạy hành động của chip vòng phụ.
+    fn run_sub(&mut self, a: subs::SubAction) {
+        use subs::SubAction::*;
+        use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_OEM_3, VK_P, VK_SHIFT};
+        let main = self.hwnd.0 as isize;
+        let vi = self.cfg.is_vi();
+        let target = self.target.filter(|t| window_ops::is_valid(*t));
+        let t = target.map(|h| h.0 as isize);
+        match a {
+            Text(m) => actions::spawn_text(main, m, vi),
+            LensPin | Magnifier => {
+                self.hide_now();
+                unsafe {
+                    let _ = DwmFlush();
+                }
+                let r = if a == LensPin {
+                    overlay::start_pin(vi)
+                } else {
+                    overlay::start(overlay::Mode::Pick, vi)
+                };
+                if let Err(e) = r {
+                    log_line(&format!("SnapLens: {e}"));
+                }
+            }
+            SubmitLog => tray::open_in_notepad(&submit_pro::log_path()),
+            _ => {
+                let (Some(h), Some(t)) = (target, t) else {
+                    return;
+                };
+                match a {
+                    Opacity(p) => {
+                        window_ops::set_opacity(h, p);
+                        self.target_opacity = p;
+                    }
+                    Maximize => window_ops::toggle_maximize(h),
+                    Minimize => window_ops::minimize(h),
+                    CodePalette => actions::spawn_keys(t, vec![VK_CONTROL, VK_SHIFT], VK_P),
+                    CodeTerminal => actions::spawn_keys(t, vec![VK_CONTROL], VK_OEM_3),
+                    ExplorerCopyPath => actions::spawn_explorer_copy_path(main, t, vi),
+                    ExplorerTerminal => actions::spawn_explorer_terminal(main, t, vi),
+                    BrowserMdLink => actions::spawn_browser_link(main, t, vi, true),
+                    _ => {}
+                }
+            }
+        }
     }
 
     fn render_frame(&mut self) {
@@ -496,6 +638,27 @@ impl App {
         self.center_hover.step(dt);
         self.scale.step(dt);
         self.opacity.step(dt);
+        self.sub_open.step(dt);
+        for (i, h) in self.sub_hover.iter_mut().enumerate() {
+            h.target = if self.sub_current == Some(i) {
+                1.0
+            } else {
+                0.0
+            };
+            h.step(dt);
+        }
+        let chips: Vec<renderer::Chip> = match self.sub_slot {
+            Some(s) => geometry::chip_angles(s.angle(), self.sub_items.len())
+                .into_iter()
+                .zip(self.sub_items.iter().zip(&self.sub_hover))
+                .map(|(angle, (it, h))| renderer::Chip {
+                    label: it.label,
+                    angle,
+                    hover: h.value,
+                })
+                .collect(),
+            None => Vec::new(),
+        };
 
         let vi = self.cfg.is_vi();
         let mut labels = [""; 6];
@@ -529,6 +692,8 @@ impl App {
             center_hover: self.center_hover.value,
             labels,
             icons,
+            chips: &chips,
+            chips_open: self.sub_open.value,
             sublabels: subs,
             pinned: self.pinned,
             available,
@@ -792,7 +957,7 @@ fn run_loop(self_test_frames: Option<u32>) -> i32 {
 
 /// `--self-test`: mở vòng tròn ở giữa màn hình chính, render ~120 khung, đóng và thoát.
 /// Dùng cho smoke-test tự động (exit code 0 = OK).
-fn self_test(hwnd: HWND) -> i32 {
+fn self_test(hwnd: HWND, preview_sub: bool) -> i32 {
     let mut ok = false;
     with_app(|a| {
         let (sw, sh) = unsafe {
@@ -803,13 +968,20 @@ fn self_test(hwnd: HWND) -> i32 {
         };
         hook::set_active(hook::Source::Mouse);
         a.open(sw / 2, sh / 2);
+        if preview_sub {
+            a.frozen = true;
+            a.current = Some(Slot::TextTools);
+            a.open_sub(Slot::TextTools);
+            a.sub_current = Some(1);
+        }
         ok = a.visible && a.renderer.is_some();
     });
     if !ok {
         log_line("self-test: không mở được vòng tròn");
         return 2;
     }
-    let code = run_loop(Some(120));
+    // Preview: ~3 giây ở 60Hz rồi đóng (đủ thời gian chụp màn hình).
+    let code = run_loop(Some(if preview_sub { 360 } else { 120 }));
     unsafe {
         let _ = DestroyWindow(hwnd);
     }
@@ -818,7 +990,8 @@ fn self_test(hwnd: HWND) -> i32 {
 }
 
 fn main() {
-    let self_test_mode = std::env::args().any(|a| a == "--self-test");
+    let preview_sub = std::env::args().any(|a| a == "--preview-sub");
+    let self_test_mode = preview_sub || std::env::args().any(|a| a == "--self-test");
     // Dev/smoke-test: mở thẳng overlay (không hook, không tray) — `--overlay=lens` | `--overlay=pick`.
     let dev_studio = std::env::args().any(|a| a == "--studio");
     let dev_overlay = std::env::args().find_map(|a| match a.as_str() {
@@ -857,7 +1030,7 @@ fn main() {
     APP.with(|c| *c.borrow_mut() = Some(app));
 
     if self_test_mode {
-        let code = self_test(hwnd);
+        let code = self_test(hwnd, preview_sub);
         shutdown();
         std::process::exit(code);
     }

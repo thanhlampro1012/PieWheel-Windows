@@ -116,6 +116,17 @@ fn active_view(top: HWND) -> Result<IFolderView, String> {
     }
 }
 
+/// Thư mục đang mở trong Explorer `top`. Cần COM ([`ComGuard`]).
+pub fn current_folder(top: HWND) -> Result<PathBuf, String> {
+    let fv = active_view(top)?;
+    unsafe {
+        let item: IShellItem = fv
+            .GetFolder()
+            .map_err(|_| "Không đọc được thư mục hiện tại".to_string())?;
+        item_path(&item).ok_or_else(|| "Thư mục ảo (không có đường dẫn)".to_string())
+    }
+}
+
 /// Danh sách đường dẫn đang được chọn trong Explorer `top`.
 /// Cần gọi trên thread đã khởi tạo COM ([`ComGuard`]).
 pub fn selected_paths(top: HWND) -> Result<Vec<PathBuf>, String> {

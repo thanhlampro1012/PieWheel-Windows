@@ -1,7 +1,7 @@
 //! Renderer Direct2D vẽ lên swap chain DirectComposition (cửa sổ trong suốt, không viền).
 //! Khởi tạo D3D11 → D2D → DXGI swap chain → DComp theo pattern đã kiểm chứng của Dynamic-Island-Windows.
 
-use crate::geometry::{self, Slot, DEAD_ZONE, INNER_R, OUTER_R, WINDOW_DIP};
+use crate::geometry::{self, Slot, CHIP_H, CHIP_W, DEAD_ZONE, INNER_R, OUTER_R, SUB_R, WINDOW_DIP};
 use crate::theme::{self, Rgba};
 use windows::core::{w, Interface, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
@@ -17,9 +17,9 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
     D2D1_COLOR_SPACE_SRGB, D2D1_CREATION_PROPERTIES, D2D1_DEBUG_LEVEL_NONE,
     D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
-    D2D1_EXTEND_MODE_CLAMP, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE,
-    D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
-    D2D1_THREADING_MODE_SINGLE_THREADED,
+    D2D1_EXTEND_MODE_CLAMP, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
+    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1_THREADING_MODE_SINGLE_THREADED,
 };
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
@@ -47,6 +47,14 @@ use windows::Win32::Graphics::Dxgi::{
 };
 
 /// Trạng thái cần vẽ cho 1 khung hình (renderer không giữ logic).
+/// Chip của vòng phụ.
+pub struct Chip<'a> {
+    pub label: &'a str,
+    /// Góc đồng hồ (độ).
+    pub angle: f32,
+    pub hover: f32,
+}
+
 pub struct WheelView<'a> {
     /// Hệ số phóng to tổng thể (lò xo mở).
     pub scale: f32,
@@ -60,6 +68,10 @@ pub struct WheelView<'a> {
     pub labels: [&'a str; 6],
     /// Icon từng cánh (Segoe MDL2 Assets).
     pub icons: [&'a str; 6],
+    /// Vòng phụ đang mở (rỗng = không có).
+    pub chips: &'a [Chip<'a>],
+    /// Tiến độ bung vòng phụ 0..1 (lò xo).
+    pub chips_open: f32,
     /// Dòng phụ dưới nhãn (vd "75%", "Sắp có").
     pub sublabels: [Option<&'a str>; 6],
     /// Cánh 12h đang ở trạng thái đã ghim (vẽ viền accent).
@@ -516,6 +528,47 @@ impl Renderer {
                         theme::FG_MUTED.with_alpha(op),
                     );
                 }
+            }
+
+            // Vòng phụ: các chip bo tròn bung ra từ vành cánh.
+            let co = v.chips_open.clamp(0.0, 1.2);
+            for chip in v.chips {
+                let r = OUTER_R + (SUB_R - OUTER_R) * co;
+                let (x, y) = geometry::polar(0.0, 0.0, r, chip.angle);
+                self.set_transform(s, c + x * s, c + y * s);
+                let h = chip.hover.clamp(0.0, 1.0);
+                let a = op * co.min(1.0);
+                let grow = 1.0 + 0.08 * h;
+                let rect = D2D_RECT_F {
+                    left: -CHIP_W / 2.0 * grow,
+                    top: -CHIP_H / 2.0 * grow,
+                    right: CHIP_W / 2.0 * grow,
+                    bottom: CHIP_H / 2.0 * grow,
+                };
+                let rr = D2D1_ROUNDED_RECT {
+                    rect,
+                    radiusX: CHIP_H / 2.0,
+                    radiusY: CHIP_H / 2.0,
+                };
+                self.set(
+                    theme::CARD
+                        .mix(Rgba::hex(0x2f4a6e, 1.0), h)
+                        .with_alpha(0.97 * a),
+                );
+                self.dc.FillRoundedRectangle(&rr, &self.brush);
+                self.set(theme::BORDER.mix(theme::ACCENT, h).with_alpha(a));
+                self.dc
+                    .DrawRoundedRectangle(&rr, &self.brush, 1.0 + 0.5 * h, None);
+                let fg = theme::FG.mix(Rgba::hex(0xffffff, 1.0), h * 0.6);
+                self.text(
+                    chip.label,
+                    &self.fmt_label,
+                    0.0,
+                    0.0,
+                    CHIP_W - 10.0,
+                    CHIP_H,
+                    fg.with_alpha(a),
+                );
             }
 
             // Nút tâm (Hủy).

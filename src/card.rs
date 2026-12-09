@@ -222,7 +222,9 @@ fn click(b: Btn) {
     if b == Btn::Table {
         // Đổi định dạng bảng, copy, giữ thẻ mở.
         with_card(|c| {
-            let Some(t) = c.data.table.as_ref() else { return };
+            let Some(t) = c.data.table.as_ref() else {
+                return;
+            };
             c.table_fmt = if c.table_fmt == 1 { 2 } else { 1 };
             let (title, text) = table_text(t, c.table_fmt, c.vi);
             clipboard::write_text(&text);
@@ -235,7 +237,11 @@ fn click(b: Btn) {
         return;
     }
     let Some((text, vi, pin_img)) = with_card(|c| {
-        let p = if b == Btn::Pin { c.data.pin.take() } else { None };
+        let p = if b == Btn::Pin {
+            c.data.pin.take()
+        } else {
+            None
+        };
         (c.data.text.clone(), c.vi, p)
     }) else {
         return;
