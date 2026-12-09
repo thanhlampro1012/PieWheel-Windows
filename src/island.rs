@@ -6,6 +6,9 @@
 //!   `{"v":1,"app":"PieWheel","kind":"info"|"error","title":"…","body":"…"}`.
 //! - Island xử lý xong trả về `1` (TRUE). Trả `0` / không có Island → PieWheel tự hiện
 //!   balloon ở khay hệ thống như cũ.
+//!
+//! Chiều ngược lại: PieWheel đọc `accent_color` trong `%APPDATA%\DynamicRust\config.json`
+//! để dùng chung màu nhấn với Island (tự cập nhật khi file đổi).
 
 use serde::Serialize;
 use windows::core::{w, PCWSTR};
@@ -67,9 +70,70 @@ pub fn send(from: HWND, title: &str, body: &str, error: bool) -> bool {
     }
 }
 
+/// Người dùng cho phép gửi sang Island (`island_hud` trong config).
+pub static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Sự kiện chỉ dành cho Island HUD (vd "Đã ghim ảnh", "OCR 5 dòng"): không có Island thì bỏ qua,
+/// không hiện balloon (người dùng đã thấy kết quả trên màn hình rồi).
+pub fn event(title: &str, body: &str) {
+    if !ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let main = crate::actions::main_hwnd();
+    if main != 0 {
+        send(HWND(main as *mut _), title, body, false);
+    }
+}
+
+pub fn island_config_path() -> std::path::PathBuf {
+    std::env::var("APPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::path::PathBuf::from("."))
+        .join("DynamicRust")
+        .join("config.json")
+}
+
+/// Lấy `accent_color` từ JSON cấu hình của Island.
+pub fn accent_from_config(json: &str) -> Option<u32> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    crate::theme::parse_hex(v.get("accent_color")?.as_str()?)
+}
+
+/// Đồng bộ màu nhấn theo Island (chỉ đọc lại khi file cấu hình của Island thay đổi).
+pub fn sync_theme() {
+    use std::sync::Mutex;
+    static SEEN: Mutex<Option<std::time::SystemTime>> = Mutex::new(None);
+    let path = island_config_path();
+    let Ok(mtime) = std::fs::metadata(&path).and_then(|m| m.modified()) else {
+        return;
+    };
+    let Ok(mut seen) = SEEN.lock() else { return };
+    if *seen == Some(mtime) {
+        return;
+    }
+    *seen = Some(mtime);
+    if let Some(rgb) = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| accent_from_config(&s))
+    {
+        crate::theme::set_accent(rgb);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_island_accent() {
+        assert_eq!(
+            accent_from_config(r##"{"accent_color":"#ff7b72","font_scale":1.0}"##),
+            Some(0xff7b72)
+        );
+        assert_eq!(accent_from_config(r#"{"accent_color":"red"}"#), None);
+        assert_eq!(accent_from_config("{}"), None);
+        assert_eq!(accent_from_config("oops"), None);
+    }
 
     #[test]
     fn payload_is_json() {

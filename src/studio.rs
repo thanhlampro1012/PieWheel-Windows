@@ -357,8 +357,8 @@ impl Studio {
                     dc,
                     r,
                     self.px(8.0),
-                    Some(theme::ACCENT.mix(theme::BG, 0.35)),
-                    theme::ACCENT,
+                    Some(theme::accent().mix(theme::BG, 0.35)),
+                    theme::accent(),
                     1,
                 );
             } else if hot[i] {
@@ -382,9 +382,9 @@ impl Studio {
 
     fn button(&self, dc: HDC, r: RECT, label: &str, primary: bool, hot: bool) {
         let (fill, border, fg) = if primary {
-            let base = theme::ACCENT.mix(theme::BG, 0.25);
-            let fill = if hot { theme::ACCENT } else { base };
-            (fill, theme::ACCENT, Rgba::hex(0xffffff, 1.0))
+            let base = theme::accent().mix(theme::BG, 0.25);
+            let fill = if hot { theme::accent() } else { base };
+            (fill, theme::accent(), Rgba::hex(0xffffff, 1.0))
         } else {
             let fill = if hot { theme::BORDER } else { theme::CARD };
             (fill, theme::BORDER, theme::FG)
@@ -470,7 +470,7 @@ impl Studio {
                 flags,
             );
             let border = if self.focused == Some(i) {
-                theme::ACCENT
+                theme::accent()
             } else {
                 theme::BORDER
             };
@@ -489,7 +489,7 @@ impl Studio {
             &self.preview_text(),
             l.preview,
             self.font,
-            theme::ACCENT,
+            theme::accent(),
             flags,
         );
 
@@ -538,7 +538,7 @@ impl Studio {
             let sy = r.top + (r.bottom - r.top - sh) / 2;
             let pill = gdi::rect(sx, sy, sx + sw, sy + sh);
             let (fill, border) = if on {
-                (theme::ACCENT, theme::ACCENT)
+                (theme::accent(), theme::accent())
             } else {
                 (theme::BG, theme::FG_MUTED)
             };
@@ -584,7 +584,7 @@ impl Studio {
         // Chân trang.
         gdi::fill(dc, l.separator, theme::BORDER);
         let json_fg = if self.hover == Some(Item::OpenJson) {
-            theme::ACCENT
+            theme::accent()
         } else {
             theme::FG_MUTED
         };

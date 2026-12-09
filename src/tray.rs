@@ -17,6 +17,8 @@ pub const CMD_QUIT: usize = 1001;
 pub const CMD_CONFIG: usize = 1002;
 pub const CMD_STUDIO: usize = 1003;
 pub const CMD_LOG: usize = 1004;
+pub const CMD_EXPORT: usize = 1005;
+pub const CMD_IMPORT: usize = 1006;
 
 fn copy_wide(dst: &mut [u16], s: &str) {
     let w: Vec<u16> = s.encode_utf16().collect();
@@ -58,6 +60,97 @@ pub fn open_in_notepad(path: &std::path::Path) {
             None,
             SW_SHOWNORMAL,
         );
+    }
+}
+
+/// Hộp thoại chọn file `.json` (lưu hoặc mở).
+fn file_dialog(owner: HWND, save: bool, title: &str) -> Option<std::path::PathBuf> {
+    use windows::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
+        OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    };
+    let mut buf = [0u16; 1024];
+    if save {
+        let name: Vec<u16> = "PieWheel_profiles.json".encode_utf16().collect();
+        buf[..name.len()].copy_from_slice(&name);
+    }
+    let filter: Vec<u16> = "JSON (*.json)\0*.json\0\0".encode_utf16().collect();
+    let title: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: owner,
+        lpstrFilter: windows::core::PCWSTR(filter.as_ptr()),
+        lpstrFile: windows::core::PWSTR(buf.as_mut_ptr()),
+        nMaxFile: buf.len() as u32,
+        lpstrTitle: windows::core::PCWSTR(title.as_ptr()),
+        lpstrDefExt: w!("json"),
+        Flags: OFN_NOCHANGEDIR
+            | OFN_PATHMUSTEXIST
+            | if save {
+                OFN_OVERWRITEPROMPT
+            } else {
+                OFN_FILEMUSTEXIST
+            },
+        ..Default::default()
+    };
+    let ok = unsafe {
+        if save {
+            GetSaveFileNameW(&mut ofn)
+        } else {
+            GetOpenFileNameW(&mut ofn)
+        }
+    };
+    if !ok.as_bool() {
+        return None;
+    }
+    let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+    Some(String::from_utf16_lossy(&buf[..n]).into())
+}
+
+/// Xuất profile hiện có ra file `.json` để sao lưu / chia sẻ.
+pub fn export_profiles(owner: HWND, vi: bool) {
+    let title = if vi { "Xuất profiles" } else { "Export profiles" };
+    let Some(path) = file_dialog(owner, true, title) else {
+        return;
+    };
+    let cfg = crate::config::load_config();
+    match crate::profiles::export(&path, &cfg.profiles) {
+        Ok(()) => balloon(owner, title, &path.to_string_lossy(), false),
+        Err(e) => balloon(owner, title, &e, true),
+    }
+}
+
+/// Nhập profile từ file `.json` (thay danh sách hiện tại). `true` = đã đổi cấu hình.
+pub fn import_profiles(owner: HWND, vi: bool) -> bool {
+    let title = if vi { "Nhập profiles" } else { "Import profiles" };
+    let Some(path) = file_dialog(owner, false, title) else {
+        return false;
+    };
+    match crate::profiles::import(&path) {
+        Ok(list) => {
+            let mut cfg = crate::config::load_config();
+            let names = list
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            cfg.profiles = list;
+            cfg.active_profile = 0;
+            match crate::config::save_config(&cfg) {
+                Ok(()) => {
+                    balloon(owner, title, &names, false);
+                    true
+                }
+                Err(e) => {
+                    balloon(owner, title, &e, true);
+                    false
+                }
+            }
+        }
+        Err(e) => {
+            balloon(owner, title, &e, true);
+            false
+        }
     }
 }
 
@@ -122,6 +215,13 @@ pub fn show_menu(hwnd: HWND, vi: bool) -> usize {
             w!("Submission log")
         };
         let _ = AppendMenuW(menu, MF_STRING, CMD_LOG, log_label);
+        let (ex, im) = if vi {
+            (w!("Xuất profiles…"), w!("Nhập profiles…"))
+        } else {
+            (w!("Export profiles…"), w!("Import profiles…"))
+        };
+        let _ = AppendMenuW(menu, MF_STRING, CMD_EXPORT, ex);
+        let _ = AppendMenuW(menu, MF_STRING, CMD_IMPORT, im);
         let quit = if vi { w!("Thoát") } else { w!("Quit") };
         let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, quit);
         let mut pt = POINT::default();

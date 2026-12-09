@@ -146,7 +146,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 );
             });
             // Viền accent mảnh để phân biệt ảnh ghim với nội dung thật bên dưới.
-            gdi::round_rect(dc, c, 0, None, theme::ACCENT, 2);
+            gdi::round_rect(dc, c, 0, None, theme::accent(), 2);
             let _ = EndPaint(hwnd, &ps);
             return LRESULT(0);
         }

@@ -20,6 +20,7 @@ mod layout;
 mod ocr;
 mod overlay;
 mod pin;
+mod profiles;
 mod qr;
 mod renderer;
 mod spring;
@@ -137,6 +138,7 @@ fn apply_hook_config(cfg: &AppConfig) {
     hook::CFG_ALT_RIGHT.store(cfg.trigger_alt_right_click, Ordering::Relaxed);
     hook::CFG_ALT_Q.store(cfg.trigger_alt_q, Ordering::Relaxed);
     hook::CFG_FULLSCREEN_GUARD.store(cfg.fullscreen_guard, Ordering::Relaxed);
+    island::ENABLED.store(cfg.island_hud, Ordering::Relaxed);
 }
 
 struct App {
@@ -176,6 +178,8 @@ struct App {
     sub_current: Option<usize>,
     sub_open: Spring,
     sub_hover: Vec<Spring>,
+    /// Profile đang dùng (chỉ số trong `cfg.profiles`).
+    profile: usize,
     /// `--preview-sub`: giữ nguyên hover (không đọc con trỏ) để chụp màn hình vòng phụ.
     frozen: bool,
 }
@@ -215,6 +219,7 @@ impl App {
             sub_open: Spring::new(0.0, 520.0, 34.0),
             sub_hover: Vec::new(),
             frozen: false,
+            profile: 0,
         }
     }
 
@@ -277,6 +282,9 @@ impl App {
             .target
             .map(context::detect)
             .unwrap_or(context::AppKind::Other);
+        island::sync_theme();
+        let exe = self.target.and_then(context::exe_name);
+        self.profile = profiles::pick(&self.cfg.profiles, self.cfg.active_profile, exe.as_deref());
         let vi = self.cfg.is_vi();
         self.smart_sub = match self.kind {
             context::AppKind::Explorer => actions::submit_preview(&self.cfg).unwrap_or_else(|| {
@@ -465,6 +473,20 @@ impl App {
         if !self.visible || self.closing {
             return;
         }
+        if self.current.is_none() && !self.cfg.profiles.is_empty() {
+            // Cuộn ở tâm → đổi profile (nhớ lại cho lần sau).
+            let n = self.cfg.profiles.len();
+            self.profile = if delta > 0 {
+                (self.profile + n - 1) % n
+            } else {
+                (self.profile + 1) % n
+            };
+            self.cfg.active_profile = self.profile;
+            let _ = config::save_config(&self.cfg);
+            self.cfg_mtime = config_mtime();
+            self.center_hover.velocity += 6.0;
+            return;
+        }
         if self.current == Some(Slot::TextTools) {
             // Cuộn trên cánh 10h → đổi chế độ Text Tools.
             let n = TextMode::ALL.len();
@@ -545,11 +567,25 @@ impl App {
 
     fn open_sub(&mut self, slot: Slot) {
         let has_target = self.target.is_some();
-        let items: Vec<subs::SubItem> = subs::items_for(slot, self.kind, self.cfg.is_vi())
+        let mut items: Vec<subs::SubItem> = subs::items_for(slot, self.kind, self.cfg.is_vi())
             .into_iter()
             .filter(|it| has_target || !subs::needs_target(it.action))
             .collect();
-        if items.len() < 2 {
+        // Hành động tự định nghĩa của profile đang dùng (tối đa 6 chip mỗi cánh).
+        if let Some(p) = self.cfg.profiles.get(self.profile) {
+            for (i, a) in p.actions.iter().enumerate() {
+                if items.len() >= 6 {
+                    break;
+                }
+                if profiles::slot_of(&a.slot) == Some(slot) && !a.label.trim().is_empty() {
+                    items.push(subs::SubItem {
+                        label: a.label.chars().take(14).collect(),
+                        action: subs::SubAction::Custom(i),
+                    });
+                }
+            }
+        }
+        if items.is_empty() {
             // Không có vòng phụ → không thử lại cho tới khi đổi cánh.
             self.dwell = Some((slot, Instant::now() + std::time::Duration::from_secs(3600)));
             return;
@@ -596,6 +632,17 @@ impl App {
                 }
             }
             SubmitLog => tray::open_in_notepad(&submit_pro::log_path()),
+            Custom(i) => {
+                if let Some(act) = self
+                    .cfg
+                    .profiles
+                    .get(self.profile)
+                    .and_then(|p| p.actions.get(i))
+                {
+                    let explorer = self.kind == context::AppKind::Explorer;
+                    actions::spawn_custom(main, t, explorer, act.clone(), vi);
+                }
+            }
             _ => {
                 let (Some(h), Some(t)) = (target, t) else {
                     return;
@@ -652,7 +699,7 @@ impl App {
                 .into_iter()
                 .zip(self.sub_items.iter().zip(&self.sub_hover))
                 .map(|(angle, (it, h))| renderer::Chip {
-                    label: it.label,
+                    label: &it.label,
                     angle,
                     hover: h.value,
                 })
@@ -693,6 +740,11 @@ impl App {
             labels,
             icons,
             chips: &chips,
+            center_label: self
+                .cfg
+                .profiles
+                .get(self.profile)
+                .map(|p| p.name.as_str()),
             chips_open: self.sub_open.value,
             sublabels: subs,
             pinned: self.pinned,
@@ -840,6 +892,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     tray::CMD_CONFIG => tray::open_config(),
                     tray::CMD_STUDIO => studio::open(),
                     tray::CMD_LOG => tray::open_in_notepad(&submit_pro::log_path()),
+                    tray::CMD_EXPORT => tray::export_profiles(hwnd, vi),
+                    tray::CMD_IMPORT if tray::import_profiles(hwnd, vi) => reload_config(),
                     _ => {}
                 }
             }
@@ -1064,6 +1118,7 @@ fn main() {
         std::process::exit(1);
     }
     tray::add(hwnd);
+    island::sync_theme();
     // Trim RAM ngay sau khởi động để đạt mục tiêu < 6 MB khi rảnh.
     unsafe {
         SetTimer(hwnd, TIMER_IDLE_TRIM, 1500, None);

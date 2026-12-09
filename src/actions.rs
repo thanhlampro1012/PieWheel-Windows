@@ -307,6 +307,89 @@ pub fn spawn_keys(target: isize, mods: Vec<VIRTUAL_KEY>, vk: VIRTUAL_KEY) {
     });
 }
 
+/// Chạy hành động tự định nghĩa của profile (`keys` / `url` / `open` / `run`).
+pub fn spawn_custom(
+    main: isize,
+    target: Option<isize>,
+    explorer_target: bool,
+    act: crate::profiles::CustomAction,
+    vi: bool,
+) {
+    std::thread::spawn(move || {
+        let fail = |msg: String| notify(main, &act.label, msg, true);
+        match act.kind.as_str() {
+            "keys" => {
+                let Some((mods, vk)) = crate::profiles::parse_keys(&act.value) else {
+                    return fail(format!(
+                        "{}: {}",
+                        tr(vi, "Tổ hợp phím không hợp lệ", "Invalid key combo"),
+                        act.value
+                    ));
+                };
+                clipboard::wait_modifiers_released();
+                if let Some(t) = target {
+                    window_ops::focus(HWND(t as *mut _));
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                }
+                clipboard::send_combo(&mods, vk);
+            }
+            "url" | "open" => {
+                let r = unsafe {
+                    windows::Win32::UI::Shell::ShellExecuteW(
+                        None,
+                        windows::core::w!("open"),
+                        &windows::core::HSTRING::from(act.value.trim()),
+                        None,
+                        None,
+                        windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+                    )
+                };
+                // ShellExecute trả về > 32 khi thành công.
+                if r.0 as isize <= 32 {
+                    fail(format!("{}: {}", tr(vi, "Không mở được", "Couldn't open"), act.value));
+                }
+            }
+            "run" => {
+                let mut text = String::new();
+                let mut file = String::new();
+                if act.args.contains("{text}") {
+                    clipboard::wait_modifiers_released();
+                    if let Some(t) = target {
+                        window_ops::focus(HWND(t as *mut _));
+                        std::thread::sleep(std::time::Duration::from_millis(60));
+                    }
+                    text = clipboard::copy_selection().unwrap_or_default();
+                }
+                if act.args.contains("{file}") && explorer_target {
+                    if let Some(t) = target {
+                        let _com = explorer::ComGuard::new();
+                        if let Ok(p) = explorer::selected_paths(HWND(t as *mut _)) {
+                            file = p
+                                .first()
+                                .map(|x| x.to_string_lossy().to_string())
+                                .unwrap_or_default();
+                        }
+                    }
+                }
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                let args = crate::profiles::expand_args(&act.args, &text, &file);
+                let r = std::process::Command::new(act.value.trim())
+                    .raw_arg(args)
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn();
+                if let Err(e) = r {
+                    fail(format!("{}: {e}", act.value));
+                }
+            }
+            other => fail(format!(
+                "{}: \"{other}\"",
+                tr(vi, "Loại hành động không hỗ trợ", "Unsupported action kind")
+            )),
+        }
+    });
+}
+
 /// Cánh 6h trong VS Code: Format Document (Shift+Alt+F).
 pub fn spawn_code_format(target: isize) {
     spawn_keys(target, vec![VK_SHIFT, VK_MENU], VK_F);
@@ -392,6 +475,7 @@ pub fn spawn_lens(main: isize, img: Image, at: (i32, i32), origin: (i32, i32), v
                 } else {
                     title.to_string()
                 };
+                crate::island::event("SnapLens", &title);
                 (title, text, true)
             }
             // Không có chữ (vd hình vẽ, công thức) → vẫn cho ghim ảnh.

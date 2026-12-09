@@ -7,6 +7,8 @@ use crate::textops::TextMode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SubAction {
+    /// Hành động tự định nghĩa thứ `i` của profile đang dùng.
+    Custom(usize),
     /// Chạy thẳng 1 chế độ Text Tools (khỏi phải cuộn chọn).
     Text(TextMode),
     /// Đặt độ mờ cửa sổ đích (%).
@@ -29,13 +31,13 @@ pub enum SubAction {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SubItem {
-    pub label: &'static str,
+    pub label: String,
     pub action: SubAction,
 }
 
 fn item(vi: bool, v: &'static str, e: &'static str, action: SubAction) -> SubItem {
     SubItem {
-        label: if vi { v } else { e },
+        label: if vi { v } else { e }.to_string(),
         action,
     }
 }
@@ -59,7 +61,7 @@ pub fn items_for(slot: Slot, kind: AppKind, vi: bool) -> Vec<SubItem> {
         Slot::TextTools => TextMode::ALL
             .iter()
             .map(|m| SubItem {
-                label: m.label(vi),
+                label: m.label(vi).to_string(),
                 action: Text(*m),
             })
             .collect(),

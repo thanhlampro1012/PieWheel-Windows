@@ -72,6 +72,8 @@ pub struct WheelView<'a> {
     pub chips: &'a [Chip<'a>],
     /// Tiến độ bung vòng phụ 0..1 (lò xo).
     pub chips_open: f32,
+    /// Tên profile hiện dưới nút Hủy ở tâm.
+    pub center_label: Option<&'a str>,
     /// Dòng phụ dưới nhãn (vd "75%", "Sắp có").
     pub sublabels: [Option<&'a str>; 6],
     /// Cánh 12h đang ở trạng thái đã ghim (vẽ viền accent).
@@ -474,9 +476,9 @@ impl Renderer {
 
                 let pinned_ring = *slot == Slot::Pin && v.pinned;
                 let stroke = if pinned_ring {
-                    theme::ACCENT.with_alpha(op)
+                    theme::accent().with_alpha(op)
                 } else {
-                    theme::BORDER.mix(theme::ACCENT, h.min(1.0)).with_alpha(op)
+                    theme::BORDER.mix(theme::accent(), h.min(1.0)).with_alpha(op)
                 };
                 self.set(stroke);
                 let sw = if pinned_ring {
@@ -495,7 +497,7 @@ impl Renderer {
                     theme::FG_MUTED
                 };
                 let icon_c = if avail && (h > 0.05 || pinned_ring) {
-                    theme::ACCENT.mix(fg, 0.25)
+                    theme::accent().mix(fg, 0.25)
                 } else {
                     fg
                 };
@@ -556,7 +558,7 @@ impl Renderer {
                         .with_alpha(0.97 * a),
                 );
                 self.dc.FillRoundedRectangle(&rr, &self.brush);
-                self.set(theme::BORDER.mix(theme::ACCENT, h).with_alpha(a));
+                self.set(theme::BORDER.mix(theme::accent(), h).with_alpha(a));
                 self.dc
                     .DrawRoundedRectangle(&rr, &self.brush, 1.0 + 0.5 * h, None);
                 let fg = theme::FG.mix(Rgba::hex(0xffffff, 1.0), h * 0.6);
@@ -592,11 +594,22 @@ impl Renderer {
                 theme::CANCEL_ICON,
                 &self.fmt_icon,
                 0.0,
-                0.0,
+                if v.center_label.is_some() { -5.0 } else { 0.0 },
                 30.0,
                 30.0,
                 theme::FG_MUTED.mix(theme::DANGER, ch).with_alpha(op),
             );
+            if let Some(name) = v.center_label {
+                self.text(
+                    name,
+                    &self.fmt_sub,
+                    0.0,
+                    17.0,
+                    DEAD_ZONE * 2.0 - 10.0,
+                    12.0,
+                    theme::FG_MUTED.with_alpha(op * 0.9),
+                );
+            }
 
             self.set_transform(1.0, 0.0, 0.0);
             if self.dc.EndDraw(None, None).is_err() {

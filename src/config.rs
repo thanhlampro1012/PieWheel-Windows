@@ -41,6 +41,10 @@ pub struct AppConfig {
     pub folder_templates: BTreeMap<String, String>,
     /// Chặn nộp nếu tổng dung lượng vượt (MB). 0 = không giới hạn.
     pub submit_max_mb: u32,
+    /// Smart Profiles (Học tập / Lập trình / Thiết kế + tự định nghĩa).
+    pub profiles: Vec<crate::profiles::Profile>,
+    /// Profile đang chọn khi app đích không khớp profile nào.
+    pub active_profile: usize,
 }
 
 impl Default for AppConfig {
@@ -61,6 +65,8 @@ impl Default for AppConfig {
             island_hud: true,
             folder_templates: BTreeMap::new(),
             submit_max_mb: 20,
+            profiles: crate::profiles::defaults(),
+            active_profile: 0,
         }
     }
 }
@@ -138,6 +144,7 @@ mod tests {
         assert!(cfg.island_hud);
         assert_eq!(cfg.submit_max_mb, 20);
         assert!(cfg.folder_templates.is_empty());
+        assert_eq!(cfg.profiles.len(), 3);
     }
 
     #[test]

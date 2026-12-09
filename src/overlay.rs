@@ -217,7 +217,7 @@ impl Overlay {
                                 SRCCOPY,
                             );
                             let bw = self.px(1.5).max(1);
-                            gdi::round_rect(dc, gdi::inflate(s, bw), 0, None, theme::ACCENT, bw);
+                            gdi::round_rect(dc, gdi::inflate(s, bw), 0, None, theme::accent(), bw);
                             let label = format!("{} × {}", s.right - s.left, s.bottom - s.top);
                             let (lw, lh) = (self.px(92.0), self.px(24.0));
                             let mut ly = s.bottom + self.px(8.0);
@@ -257,7 +257,7 @@ impl Overlay {
     fn paint_ruler(&self, dc: HDC) {
         let Some((a, b)) = self.ruler else { return };
         unsafe {
-            let pen = CreatePen(PS_SOLID, self.px(1.5).max(1), gdi::colorref(theme::ACCENT));
+            let pen = CreatePen(PS_SOLID, self.px(1.5).max(1), gdi::colorref(theme::accent()));
             let old = SelectObject(dc, pen);
             let _ = MoveToEx(dc, a.0, a.1, None);
             let _ = LineTo(dc, b.0, b.1);
@@ -270,7 +270,7 @@ impl Overlay {
                 dc,
                 gdi::rect(p.0 - dot, p.1 - dot, p.0 + dot + 1, p.1 + dot + 1),
                 dot * 2,
-                Some(theme::ACCENT),
+                Some(theme::accent()),
                 theme::FG,
                 1,
             );

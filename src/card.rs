@@ -164,7 +164,7 @@ impl Card {
             let fg = if *b == Btn::Close {
                 theme::FG
             } else {
-                theme::ACCENT
+                theme::accent()
             };
             gdi::text(
                 dc,
@@ -253,7 +253,12 @@ fn click(b: Btn) {
     }
     close();
     if let Some((img, at)) = pin_img {
-        pin::show(&img, at);
+        if pin::show(&img, at) {
+            crate::island::event(
+                if vi { "Đã ghim ảnh tham chiếu" } else { "Reference image pinned" },
+                "",
+            );
+        }
     }
 }
 

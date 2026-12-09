@@ -40,10 +40,29 @@ pub const CARD: Rgba = Rgba::hex(0x2d333b, 1.0);
 pub const BORDER: Rgba = Rgba::hex(0x444c56, 1.0);
 pub const FG: Rgba = Rgba::hex(0xcdd9e5, 1.0);
 pub const FG_MUTED: Rgba = Rgba::hex(0x768390, 1.0);
+#[cfg(test)]
 pub const ACCENT: Rgba = Rgba::hex(0x539bf5, 1.0);
+
+/// Màu accent đang dùng (0xRRGGBB) — mặc định như trên, đọc theo Dynamic Island nếu có.
+static ACCENT_RGB: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x539bf5);
+
+pub fn accent() -> Rgba {
+    Rgba::hex(ACCENT_RGB.load(std::sync::atomic::Ordering::Relaxed), 1.0)
+}
+
+pub fn set_accent(rgb: u32) {
+    ACCENT_RGB.store(rgb & 0xff_ffff, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `"#539bf5"` / `"539BF5"` → 0x539bf5.
+pub fn parse_hex(s: &str) -> Option<u32> {
+    let h = s.trim().trim_start_matches('#');
+    (h.len() == 6).then(|| u32::from_str_radix(h, 16).ok()).flatten()
+}
 pub const DANGER: Rgba = Rgba::hex(0xe5534b, 1.0);
 
 /// COLORREF (0x00BBGGRR) của màu accent, dùng cho viền DWM khi ghim cửa sổ.
+#[cfg(test)]
 pub const ACCENT_COLORREF: u32 = 0x00f59b53;
 
 /// Glyph Segoe MDL2 Assets (có sẵn trên Windows 10 và 11).
@@ -128,6 +147,10 @@ mod tests {
 
     #[test]
     fn mix_endpoints() {
+        assert_eq!(parse_hex("#539bf5"), Some(0x539bf5));
+        assert_eq!(parse_hex("FFAA00"), Some(0xffaa00));
+        assert_eq!(parse_hex("#fff"), None);
+        assert_eq!(parse_hex("#zzzzzz"), None);
         assert_eq!(BG.mix(ACCENT, 0.0), BG);
         assert_eq!(BG.mix(ACCENT, 1.0), ACCENT);
     }
