@@ -50,12 +50,78 @@ pub fn accent() -> Rgba {
     Rgba::hex(ACCENT_RGB.load(std::sync::atomic::Ordering::Relaxed), 1.0)
 }
 
+/// Nền cánh / chip đang chọn: accent pha tối với nền (accent mặc định → ≈ `#2f4a6e`).
+pub fn accent_tint(a: f32) -> Rgba {
+    BG.mix(accent(), 0.3).with_alpha(a)
+}
+
 pub fn accent_rgb() -> u32 {
     ACCENT_RGB.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 pub fn set_accent(rgb: u32) {
     ACCENT_RGB.store(rgb & 0xff_ffff, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Font chữ trên vòng tròn (đọc theo Dynamic Island nếu có).
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiFont {
+    pub family: String,
+    /// Hệ số cỡ chữ, đã kẹp vào 0.85..1.2 để chữ không tràn cánh.
+    pub scale: f32,
+    /// Độ đậm chữ thường của Island (400..700); nhãn cánh dùng đậm hơn 100.
+    pub weight: u16,
+}
+
+impl Default for UiFont {
+    fn default() -> Self {
+        Self {
+            family: "Segoe UI Variable Text".into(),
+            scale: 1.0,
+            weight: 500,
+        }
+    }
+}
+
+impl UiFont {
+    pub fn new(family: &str, scale: f32, weight: u16) -> Self {
+        let family = family.trim();
+        Self {
+            family: if family.is_empty() || family.len() > 64 {
+                Self::default().family
+            } else {
+                family.to_string()
+            },
+            scale: if scale.is_finite() { scale.clamp(0.85, 1.2) } else { 1.0 },
+            weight: weight.clamp(400, 700),
+        }
+    }
+    pub fn label_weight(&self) -> i32 {
+        self.weight as i32 + 100
+    }
+    pub fn sub_weight(&self) -> i32 {
+        self.weight as i32 - 100
+    }
+}
+
+static UI_FONT: std::sync::Mutex<Option<UiFont>> = std::sync::Mutex::new(None);
+
+pub fn ui_font() -> UiFont {
+    UI_FONT
+        .lock()
+        .ok()
+        .and_then(|f| f.clone())
+        .unwrap_or_default()
+}
+
+/// Đổi font; trả `true` nếu khác font cũ.
+pub fn set_ui_font(f: UiFont) -> bool {
+    let Ok(mut cur) = UI_FONT.lock() else {
+        return false;
+    };
+    let changed = cur.clone().unwrap_or_default() != f;
+    *cur = Some(f);
+    changed
 }
 
 /// `"#539bf5"` / `"539BF5"` → 0x539bf5.

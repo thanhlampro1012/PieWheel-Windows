@@ -284,7 +284,9 @@ impl App {
             .map(context::detect)
             .unwrap_or(context::AppKind::Other);
         if island::sync_theme() {
+            // Accent / font của Island vừa đổi → vẽ lại icon tray, tạo lại renderer với font mới.
             tray::refresh_icon(self.hwnd);
+            self.renderer = None;
         }
         let exe = self.target.and_then(context::exe_name);
         self.profile = profiles::pick(&self.cfg.profiles, self.cfg.active_profile, exe.as_deref());

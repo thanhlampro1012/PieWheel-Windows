@@ -7,8 +7,8 @@
 //! - Island xử lý xong trả về `1` (TRUE). Trả `0` / không có Island → PieWheel tự hiện
 //!   balloon ở khay hệ thống như cũ.
 //!
-//! Chiều ngược lại: PieWheel đọc `accent_color` trong `%APPDATA%\DynamicRust\config.json`
-//! để dùng chung màu nhấn với Island (tự cập nhật khi file đổi).
+//! Chiều ngược lại: PieWheel đọc `accentColor` + `fontFamily/fontScale/fontWeight` trong `%APPDATA%\DynamicRust\config.json`
+//! để dùng chung màu nhấn và font với Island (tự cập nhật khi file đổi).
 
 use serde::Serialize;
 use windows::core::{w, PCWSTR};
@@ -93,14 +93,33 @@ pub fn island_config_path() -> std::path::PathBuf {
         .join("config.json")
 }
 
-/// Lấy `accent_color` từ JSON cấu hình của Island.
-pub fn accent_from_config(json: &str) -> Option<u32> {
-    let v: serde_json::Value = serde_json::from_str(json).ok()?;
-    crate::theme::parse_hex(v.get("accent_color")?.as_str()?)
+/// Lấy giá trị theo khoá camelCase (Island hiện tại) hoặc snake_case (bản cũ).
+fn key<'a>(v: &'a serde_json::Value, camel: &str, snake: &str) -> Option<&'a serde_json::Value> {
+    v.get(camel).or_else(|| v.get(snake))
 }
 
-/// Đồng bộ màu nhấn theo Island (chỉ đọc lại khi file cấu hình của Island thay đổi).
-/// Trả `true` nếu màu accent vừa đổi.
+/// Lấy `accentColor` từ JSON cấu hình của Island.
+pub fn accent_from_config(json: &str) -> Option<u32> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    crate::theme::parse_hex(key(&v, "accentColor", "accent_color")?.as_str()?)
+}
+
+/// Lấy `fontFamily` / `fontScale` / `fontWeight` từ JSON cấu hình của Island.
+pub fn font_from_config(json: &str) -> Option<crate::theme::UiFont> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let family = key(&v, "fontFamily", "font_family")?.as_str()?;
+    let scale = key(&v, "fontScale", "font_scale")
+        .and_then(|x| x.as_f64())
+        .unwrap_or(1.0) as f32;
+    let weight = key(&v, "fontWeight", "font_weight")
+        .and_then(|x| x.as_u64())
+        .unwrap_or(500)
+        .min(1000) as u16;
+    Some(crate::theme::UiFont::new(family, scale, weight))
+}
+
+/// Đồng bộ màu nhấn + font theo Island (chỉ đọc lại khi file cấu hình của Island thay đổi).
+/// Trả `true` nếu có gì vừa đổi (cần vẽ lại icon tray / tạo lại renderer).
 pub fn sync_theme() -> bool {
     use std::sync::Mutex;
     static SEEN: Mutex<Option<std::time::SystemTime>> = Mutex::new(None);
@@ -115,15 +134,18 @@ pub fn sync_theme() -> bool {
         return false;
     }
     *seen = Some(mtime);
-    if let Some(rgb) = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| accent_from_config(&s))
-    {
-        let changed = crate::theme::accent_rgb() != rgb;
+    let Ok(json) = std::fs::read_to_string(&path) else {
+        return false;
+    };
+    let mut changed = false;
+    if let Some(rgb) = accent_from_config(&json) {
+        changed |= crate::theme::accent_rgb() != rgb;
         crate::theme::set_accent(rgb);
-        return changed;
     }
-    false
+    if let Some(font) = font_from_config(&json) {
+        changed |= crate::theme::set_ui_font(font);
+    }
+    changed
 }
 
 #[cfg(test)]
@@ -139,6 +161,27 @@ mod tests {
         assert_eq!(accent_from_config(r#"{"accent_color":"red"}"#), None);
         assert_eq!(accent_from_config("{}"), None);
         assert_eq!(accent_from_config("oops"), None);
+        // Island hiện tại lưu camelCase.
+        assert_eq!(
+            accent_from_config(r##"{"accentColor":"#38bdf8"}"##),
+            Some(0x38bdf8)
+        );
+    }
+
+    #[test]
+    fn reads_island_font() {
+        let f = font_from_config(
+            r#"{"fontFamily":"Inter","fontScale":1.35,"fontWeight":700,"fontSharpness":"crisp"}"#,
+        )
+        .unwrap();
+        assert_eq!(f.family, "Inter");
+        assert_eq!(f.scale, 1.2);
+        assert_eq!(f.label_weight(), 800);
+        let f = font_from_config(r#"{"font_family":"  ","font_weight":100}"#).unwrap();
+        assert_eq!(f, crate::theme::UiFont::new("", 1.0, 400));
+        assert_eq!(f.family, "Segoe UI Variable Text");
+        assert_eq!(f.sub_weight(), 300);
+        assert!(font_from_config(r##"{"accentColor":"#fff000"}"##).is_none());
     }
 
     #[test]

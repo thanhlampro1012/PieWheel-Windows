@@ -116,6 +116,21 @@ fn pt(p: (f32, f32)) -> D2D_POINT_2F {
     D2D_POINT_2F { x: p.0, y: p.1 }
 }
 
+/// Font `family` (UTF-16, có `\0` cuối) có trong hệ thống không.
+fn font_installed(dw: &IDWriteFactory, family: &[u16]) -> bool {
+    unsafe {
+        let mut coll = None;
+        if dw.GetSystemFontCollection(&mut coll, false).is_err() {
+            return false;
+        }
+        let Some(coll) = coll else { return false };
+        let (mut idx, mut exists) = (0u32, windows::Win32::Foundation::BOOL(0));
+        coll.FindFamilyName(PCWSTR(family.as_ptr()), &mut idx, &mut exists)
+            .is_ok()
+            && exists.as_bool()
+    }
+}
+
 fn text_format(
     dw: &IDWriteFactory,
     family: PCWSTR,
@@ -314,9 +329,17 @@ impl Renderer {
             let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
                 .map_err(|e| format!("DWriteCreateFactory: {e}"))?;
             let fmt_icon = text_format(&dw, w!("Segoe MDL2 Assets"), 19.0, 400)?;
-            let fmt_label = text_format(&dw, w!("Segoe UI Variable Text"), 11.5, 600)
+            // Font theo Dynamic Island (mặc định Segoe UI Variable Text); chưa cài → Segoe UI.
+            let font = crate::theme::ui_font();
+            let mut family: Vec<u16> = font.family.encode_utf16().chain([0]).collect();
+            if !font_installed(&dw, &family) {
+                family = "Segoe UI\0".encode_utf16().collect();
+            }
+            let fam = PCWSTR(family.as_ptr());
+            let fmt_label = text_format(&dw, fam, 11.5 * font.scale, font.label_weight())
                 .or_else(|_| text_format(&dw, w!("Segoe UI"), 11.5, 600))?;
-            let fmt_sub = text_format(&dw, w!("Segoe UI"), 10.0, 400)?;
+            let fmt_sub = text_format(&dw, fam, 10.0 * font.scale, font.sub_weight())
+                .or_else(|_| text_format(&dw, w!("Segoe UI"), 10.0, 400))?;
 
             let mut r = Self {
                 _d3d: d3d,
@@ -470,7 +493,7 @@ impl Renderer {
                 let avail = v.available[i];
 
                 let base = theme::CARD.with_alpha(0.95 * op);
-                let fill = base.mix(Rgba::hex(0x2f4a6e, 0.97 * op), h.min(1.0));
+                let fill = base.mix(theme::accent_tint(0.97 * op), h.min(1.0));
                 self.set(fill);
                 self.dc.FillGeometry(geo, &self.brush, None);
 
@@ -554,7 +577,7 @@ impl Renderer {
                 };
                 self.set(
                     theme::CARD
-                        .mix(Rgba::hex(0x2f4a6e, 1.0), h)
+                        .mix(theme::accent_tint(1.0), h)
                         .with_alpha(0.97 * a),
                 );
                 self.dc.FillRoundedRectangle(&rr, &self.brush);
