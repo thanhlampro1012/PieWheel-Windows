@@ -105,12 +105,18 @@ Nếu đang chạy [Dynamic-Island-Windows](https://github.com/thanhlampro1012/D
 
 ## Cài đặt & cấu hình
 
-- Tải `PieWheel-Windows-<version>-x64.exe` ở mục **Releases**, chạy trực tiếp (không cần cài).
+- Tải `PieWheel-Windows-<version>-x64.exe` ở mục **Releases** rồi chạy. PieWheel hỏi **"Cài PieWheel vào máy?"**:
+  - **Yes** → cài cho riêng tài khoản này (không cần admin) vào `%LOCALAPPDATA%\Programs\PieWheel`, có shortcut Start Menu, tự khởi động cùng Windows, tự cập nhật; gỡ ở **Settings → Apps → PieWheel**.
+  - **No** → chạy dạng portable, không hỏi lại (muốn cài sau: menu khay → *Cài đặt vào máy…*).
+- File chưa ký số nên lần đầu Windows SmartScreen có thể cảnh báo: bấm **More info → Run anyway**.
 - Menu khay → **Studio**:
-  - tab *Chung*: MSSV / Họ tên, mẫu tên, ngôn ngữ VI/EN, phím kích hoạt, khởi động cùng Windows, báo bản mới;
+  - tab *Chung*: MSSV / Họ tên, mẫu tên, ngôn ngữ VI/EN, phím kích hoạt, khởi động cùng Windows, tự động cập nhật;
   - tab *Profiles*: profile và hành động riêng.
 - Lần đầu chạy, PieWheel hiện hướng dẫn ngắn và mở Studio.
-- **Báo bản mới:** tối đa 1 lần/ngày PieWheel đọc số phiên bản mới nhất trên GitHub Releases (không gửi thông tin cá nhân, không tự tải). Menu khay → *Kiểm tra bản mới…* để kiểm tra ngay; tắt trong Studio.
+- **Tự cập nhật:** tối đa 1 lần/ngày PieWheel đọc release mới nhất trên GitHub (không gửi thông tin cá nhân).
+  - Bản đã cài: tự tải file `.exe`, so **kích thước + SHA-256** với mã GitHub công bố, thay file khi bạn không dùng vòng tròn / Studio rồi tự khởi động lại. Sai ở bước nào thì giữ nguyên bản cũ.
+  - Bản portable: chỉ báo có bản mới.
+  - Menu khay → *Kiểm tra bản mới…* để kiểm tra ngay (hỏi trước khi cập nhật); tắt trong Studio → *Tự động cập nhật*.
 - **Báo lỗi:** sự cố (crash) được ghi vào `%APPDATA%\PieWheel\piewheel.log` kèm vị trí lỗi; menu khay → *Nhật ký PieWheel* để mở và gửi kèm khi báo lỗi.
 - Cấu hình đầy đủ: `%APPDATA%\PieWheel\config.json` (menu khay → *Mở config.json*).
 
@@ -130,9 +136,10 @@ Kiểm thử chạy thật (CI cũng chạy các bước này):
 Start-Process target\release\piewheel.exe -ArgumentList "--self-test" -Wait   # mở/đóng vòng tròn
 Start-Process target\release\piewheel.exe -ArgumentList "--soak" -Wait        # bắt rò rỉ GDI/USER sau 30 lần mở Studio
 powershell -File scripts\studio_e2e.ps1 -Shots                                 # E2E Studio trên config tạm
+powershell -File scripts\install_e2e.ps1                                       # cài → gỡ → cài lại → tự cập nhật (đóng PieWheel đang chạy)
 ```
 
-Cờ dev khác: `--preview-sub` (`--preview-sub=6h`), `--studio` (`--studio=profiles`), `--overlay=lens`, `--crash-test=panic|av` (kiểm tra ghi log sự cố).
+Cờ dev khác: `--preview-sub` (`--preview-sub=6h`), `--studio` (`--studio=profiles`), `--overlay=lens`, `--crash-test=panic|av` (kiểm tra ghi log sự cố), `--install` (cài không hỏi), `--uninstall [--quiet]`, `--update-now --pretend-version=0.0.1` (thử tự cập nhật).
 
 ## Giấy phép
 

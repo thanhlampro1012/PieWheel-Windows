@@ -184,8 +184,8 @@ fn item_hint(it: Item, vi: bool) -> Option<&'static str> {
         Item::LibEntry(_) => tr(vi, "Enter để gắn vào hàng", "Enter to assign"),
         Item::Toggle(Tog::Updates) => tr(
             vi,
-            "Chỉ đọc số phiên bản, 1 lần/ngày",
-            "Version only, once a day",
+            "1 lần/ngày, chỉ tải bản chính thức (SHA-256)",
+            "Once a day, official builds only (SHA-256)",
         ),
         _ => return None,
     })
@@ -241,7 +241,7 @@ fn tog_label(t: Tog, vi: bool) -> &'static str {
             "Thông báo qua Dynamic Island",
             "Notify via Dynamic Island",
         ),
-        Tog::Updates => tr(vi, "Báo khi có bản mới", "Notify about updates"),
+        Tog::Updates => tr(vi, "Tự động cập nhật", "Auto-update"),
     }
 }
 

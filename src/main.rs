@@ -20,6 +20,7 @@ mod explorer;
 mod gdi;
 mod geometry;
 mod hook;
+mod install;
 mod island;
 mod layout;
 mod ocr;
@@ -52,16 +53,14 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 use textops::TextMode;
 use windows::core::w;
-use windows::Win32::Foundation::{
-    GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
-};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::ProcessStatus::K32EmptyWorkingSet;
-use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess};
+use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::HiDpi::{
     GetDpiForMonitor, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     MDT_EFFECTIVE_DPI,
@@ -86,6 +85,8 @@ const TIMER_ISLAND_SNAPLENS: usize = 4;
 const TIMER_UPDATE: usize = 5;
 const UPDATE_FIRST_MS: u32 = 45_000;
 const UPDATE_EVERY_MS: u32 = 6 * 60 * 60 * 1000;
+/// Bản mới đã tải nhưng lúc đó đang bận → thử thay lại.
+const TIMER_APPLY_UPDATE: usize = 6;
 /// Thả trong khoảng này (ms) mà chưa hất → chế độ chạm nhanh.
 const TAP_MS: u64 = 300;
 /// Sau khi ẩn bao lâu thì giải phóng GPU device + trim RAM (ms).
@@ -964,8 +965,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 )
             })
             .unwrap_or(false);
+            update::cleanup();
             if due {
-                update::spawn_check(hwnd.0 as isize, false);
+                update::spawn_check(hwnd.0 as isize, update::Mode::Auto);
+            }
+            return LRESULT(0);
+        }
+        WM_TIMER if wparam.0 == TIMER_APPLY_UPDATE => {
+            let _ = KillTimer(hwnd, TIMER_APPLY_UPDATE);
+            try_apply_update(hwnd);
+            return LRESULT(0);
+        }
+        update::PW_UPDATE_READY => {
+            if lparam.0 != 0 {
+                let st = Box::from_raw(lparam.0 as *mut update::Staged);
+                on_update_ready(hwnd, *st);
             }
             return LRESULT(0);
         }
@@ -992,7 +1006,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             tray::open_folder(&d);
                         }
                     }
-                    tray::CMD_UPDATE => update::spawn_check(hwnd.0 as isize, true),
+                    tray::CMD_UPDATE => update::spawn_check(hwnd.0 as isize, update::Mode::Manual),
+                    tray::CMD_INSTALL => match install::install(false) {
+                        Ok(exe) => {
+                            if install::launch(&exe, &["--wait"]).is_ok() {
+                                let _ = DestroyWindow(hwnd);
+                            }
+                        }
+                        Err(e) => install::info(&e, true),
+                    },
                     tray::CMD_APPLOG => {
                         log_line(&format!("Mở nhật ký (v{})", env!("CARGO_PKG_VERSION")));
                         tray::open_in_notepad(&config::app_data_dir().join("piewheel.log"));
@@ -1154,39 +1176,99 @@ fn self_test(hwnd: HWND, preview_sub: bool) -> i32 {
     code
 }
 
+thread_local! {
+    /// Bản mới đã tải xong nhưng đang bận (vòng tròn / Studio mở) → chờ rảnh mới thay.
+    static PENDING_UPDATE: RefCell<Option<(String, std::path::PathBuf)>> = const { RefCell::new(None) };
+}
+
+fn open_releases_page() {
+    let url = windows::core::HSTRING::from(update::releases_url());
+    unsafe {
+        windows::Win32::UI::Shell::ShellExecuteW(
+            None,
+            w!("open"),
+            &url,
+            None,
+            None,
+            windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+        );
+    }
+}
+
 /// Kết quả kiểm tra bản mới (chạy trên thread chính).
 fn on_update_result(hwnd: HWND, out: update::Outcome) {
     let vi = with_app(|a| a.cfg.is_vi()).unwrap_or(true);
     let main = hwnd.0 as isize;
-    let cur = env!("CARGO_PKG_VERSION");
+    let cur = update::current_version();
     let t = |v: &str, e: &str| if vi { v.to_string() } else { e.to_string() };
-    match out.latest {
-        Ok(tag) => {
-            let newer = update::is_newer(&tag, cur);
-            let mut cfg = config::load_config();
-            cfg.update_checked_at = update::now_secs();
-            // Mỗi phiên bản chỉ báo tự động 1 lần; bấm tay thì luôn báo.
-            let announce = newer && (out.manual || cfg.update_notified != tag);
-            if announce {
-                cfg.update_notified = tag.clone();
+    let manual = out.mode == update::Mode::Manual;
+    let rel = match out.latest {
+        Ok(r) => r,
+        Err(e) => {
+            log_line(&format!("Kiểm tra bản mới lỗi: {e}"));
+            if manual {
+                actions::notify(
+                    main,
+                    &t("Không kiểm tra được bản mới", "Couldn't check for updates"),
+                    e,
+                    true,
+                );
             }
-            let _ = config::save_config(&cfg);
-            reload_config();
-            log_line(&format!("Kiểm tra bản mới: {tag} (đang dùng v{cur})"));
-            if newer && out.manual {
-                let url = windows::core::HSTRING::from(update::releases_url());
-                unsafe {
-                    windows::Win32::UI::Shell::ShellExecuteW(
-                        None,
-                        w!("open"),
-                        &url,
-                        None,
-                        None,
-                        windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
-                    );
-                }
+            return;
+        }
+    };
+    let tag = rel.tag.clone();
+    let newer = update::is_newer(&tag, &cur);
+    let mut cfg = config::load_config();
+    cfg.update_checked_at = update::now_secs();
+    let first_time = cfg.update_notified != tag;
+    if newer {
+        cfg.update_notified = tag.clone();
+    }
+    let _ = config::save_config(&cfg);
+    reload_config();
+    log_line(&format!("Kiểm tra bản mới: {tag} (đang dùng v{cur})"));
+    if !newer {
+        if manual {
+            actions::notify(
+                main,
+                "PieWheel",
+                format!(
+                    "{} (v{cur})",
+                    t("Bạn đang dùng bản mới nhất", "You're on the latest version")
+                ),
+                false,
+            );
+        }
+        return;
+    }
+    match out.mode {
+        update::Mode::Force => update::spawn_download(main, rel, out.mode),
+        update::Mode::Manual => {
+            if !rel.installable() {
+                open_releases_page();
+                return;
             }
-            if announce {
+            let q = if vi {
+                format!("Đã có PieWheel {tag} (đang dùng v{cur}).\n\nTải và cập nhật ngay? PieWheel sẽ tự khởi động lại.")
+            } else {
+                format!("PieWheel {tag} is available (you have v{cur}).\n\nDownload and update now? PieWheel will restart.")
+            };
+            if install::ask(&q) {
+                actions::notify(
+                    main,
+                    &format!("PieWheel {tag}"),
+                    t("Đang tải bản mới…", "Downloading update…"),
+                    false,
+                );
+                update::spawn_download(main, rel, out.mode);
+            }
+        }
+        update::Mode::Auto => {
+            // Bản đã cài: tự tải + thay khi rảnh. Bản portable: chỉ báo (1 lần mỗi phiên bản).
+            if install::is_installed_copy() && rel.installable() {
+                update::spawn_download(main, rel, out.mode);
+            } else if first_time {
                 actions::notify(
                     main,
                     &format!("PieWheel {tag}"),
@@ -1196,29 +1278,72 @@ fn on_update_result(hwnd: HWND, out: update::Outcome) {
                     ),
                     false,
                 );
-            } else if out.manual {
-                actions::notify(
-                    main,
-                    "PieWheel",
-                    format!(
-                        "{} (v{cur})",
-                        t("Bạn đang dùng bản mới nhất", "You're on the latest version")
-                    ),
-                    false,
-                );
             }
         }
+    }
+}
+
+/// Tải bản mới xong (thread chính).
+fn on_update_ready(hwnd: HWND, st: update::Staged) {
+    let vi = with_app(|a| a.cfg.is_vi()).unwrap_or(true);
+    match st.result {
+        Ok((tag, path)) => {
+            log_line(&format!("Đã tải {tag}, SHA-256 khớp"));
+            PENDING_UPDATE.with(|p| *p.borrow_mut() = Some((tag, path)));
+            try_apply_update(hwnd);
+        }
         Err(e) => {
-            log_line(&format!("Kiểm tra bản mới lỗi: {e}"));
-            if out.manual {
+            log_line(&format!("Tải bản mới lỗi: {e}"));
+            if st.mode != update::Mode::Auto {
                 actions::notify(
-                    main,
-                    &t("Không kiểm tra được bản mới", "Couldn't check for updates"),
+                    hwnd.0 as isize,
+                    if vi {
+                        "Không cập nhật được"
+                    } else {
+                        "Update failed"
+                    },
                     e,
                     true,
                 );
+                open_releases_page();
             }
         }
+    }
+}
+
+/// Thay exe + khởi động lại nếu đang rảnh; bận thì hẹn 1 phút sau thử lại.
+fn try_apply_update(hwnd: HWND) {
+    let busy = studio::is_open()
+        || overlay::is_open()
+        || card::is_open()
+        || with_app(|a| a.visible).unwrap_or(false);
+    if busy {
+        unsafe {
+            SetTimer(hwnd, TIMER_APPLY_UPDATE, 60_000, None);
+        }
+        return;
+    }
+    let Some((tag, staged)) = PENDING_UPDATE.with(|p| p.borrow_mut().take()) else {
+        return;
+    };
+    let exe = match std::env::current_exe() {
+        Ok(e) => e,
+        Err(e) => return log_line(&format!("Cập nhật: {e}")),
+    };
+    if let Err(e) = update::swap_in(&exe, &staged) {
+        log_line(&format!("Cập nhật lỗi: {e}"));
+        let _ = std::fs::remove_file(&staged);
+        return;
+    }
+    let arg = format!("--updated={tag}");
+    match install::launch(&exe, &["--wait", &arg]) {
+        Ok(()) => {
+            log_line(&format!("Cập nhật lên {tag}: khởi động lại"));
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+        }
+        Err(e) => log_line(&format!("Cập nhật: không chạy được bản mới: {e}")),
     }
 }
 
@@ -1332,21 +1457,64 @@ fn main() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
 
-    // Single instance (self-test được phép chạy song song).
+    let has = |flag: &str| std::env::args().any(|a| a == flag);
+    // Gỡ cài đặt (Settings → Apps gọi `PieWheel.exe --uninstall`).
+    if has("--uninstall") {
+        let vi = config::load_config().is_vi();
+        std::process::exit(install::uninstall(vi, has("--quiet")));
+    }
+    let updated_to = std::env::args().find_map(|a| a.strip_prefix("--updated=").map(String::from));
+
+    // Lần đầu chạy (chưa có config) → hướng dẫn ngắn + mở Studio.
     let dev_mode = self_test_mode || dev_overlay.is_some() || dev_studio || soak;
+    let first_run = !dev_mode && !config::config_file_path().exists();
+    let mut cfg = config::load_config();
+
+    // Chạy file tải về (chưa phải bản đã cài) → hỏi cài vào máy. `--install` = cài không hỏi.
+    if !dev_mode && !install::is_installed_copy() && updated_to.is_none() && !has("--wait") {
+        let silent = has("--install");
+        let already = install::is_installed();
+        if silent
+            || ((cfg.ask_install || already)
+                && install::ask(install::prompt_text(cfg.is_vi(), already)))
+        {
+            let code = match install::install(true) {
+                Ok(exe) => match install::launch(&exe, &["--wait"]) {
+                    Ok(()) => 0,
+                    Err(e) => {
+                        log_line(&format!("Cài đặt: không chạy được bản đã cài: {e}"));
+                        1
+                    }
+                },
+                Err(e) => {
+                    log_line(&format!("Cài đặt lỗi: {e}"));
+                    if !silent {
+                        install::info(&e, true);
+                    }
+                    1
+                }
+            };
+            std::process::exit(code);
+        } else if cfg.ask_install {
+            // Chọn chạy portable → không hỏi lại.
+            cfg.ask_install = false;
+            let _ = config::save_config(&cfg);
+        }
+    }
+
+    // Single instance (self-test được phép chạy song song). Sau cài / cập nhật: chờ bản cũ thoát.
     let _mutex = if dev_mode {
         None
     } else {
-        let m = unsafe { CreateMutexW(None, true, w!("Local\\PieWheel_SingleInstance")) };
-        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-            return;
+        let wait = if has("--wait") { 15_000 } else { 0 };
+        match install::acquire_instance(wait) {
+            Some(m) => Some(m),
+            None => return,
         }
-        m.ok()
     };
-
-    // Lần đầu chạy (chưa có config) → hướng dẫn ngắn + mở Studio.
-    let first_run = !dev_mode && !config::config_file_path().exists();
-    let cfg = config::load_config();
+    if !dev_mode {
+        update::cleanup();
+    }
     apply_hook_config(&cfg);
 
     let hwnd = match create_window() {
@@ -1436,9 +1604,27 @@ fn main() {
         actions::notify(hwnd.0 as isize, title, body.to_string(), false);
         studio::open();
     }
+    if let Some(tag) = &updated_to {
+        let vi = with_app(|a| a.cfg.is_vi()).unwrap_or(true);
+        let body = if vi {
+            format!("Đã cập nhật lên {tag}")
+        } else {
+            format!("Updated to {tag}")
+        };
+        actions::notify(hwnd.0 as isize, "PieWheel", body, false);
+    }
+    // Dev: `--update-now [--pretend-version=0.0.1]` → kiểm tra + cài bản mới ngay, không hỏi.
+    if has("--update-now") {
+        update::spawn_check(hwnd.0 as isize, update::Mode::Force);
+    }
     log_line(&format!(
-        "PieWheel v{} khởi động",
-        env!("CARGO_PKG_VERSION")
+        "PieWheel v{} khởi động ({})",
+        env!("CARGO_PKG_VERSION"),
+        if install::is_installed_copy() {
+            "bản cài đặt"
+        } else {
+            "portable"
+        }
     ));
     let code = run_loop(None);
     shutdown();

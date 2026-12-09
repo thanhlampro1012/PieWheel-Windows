@@ -45,24 +45,35 @@ pub fn is_enabled() -> bool {
 }
 
 pub fn set(enabled: bool) -> Result<(), String> {
+    if enabled {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        return set_for(&exe);
+    }
     let key = open(KEY_SET_VALUE).ok_or("Không mở được registry Run")?;
     let r = unsafe {
-        if enabled {
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            let cmd = HSTRING::from(command_for(&exe.to_string_lossy()));
-            // REG_SZ: UTF-16 kèm `\0` cuối.
-            let bytes = std::slice::from_raw_parts(
-                cmd.as_ptr() as *const u8,
-                (cmd.len() + 1) * std::mem::size_of::<u16>(),
-            );
-            RegSetValueExW(key, VALUE, 0, REG_SZ, Some(bytes))
-        } else {
-            match RegDeleteValueW(key, VALUE) {
-                // Chưa từng bật → coi như xong.
-                e if e.0 == 2 => windows::Win32::Foundation::ERROR_SUCCESS,
-                e => e,
-            }
+        match RegDeleteValueW(key, VALUE) {
+            // Chưa từng bật → coi như xong.
+            e if e.0 == 2 => windows::Win32::Foundation::ERROR_SUCCESS,
+            e => e,
         }
+    };
+    unsafe {
+        let _ = RegCloseKey(key);
+    }
+    r.ok().map_err(|e| e.message())
+}
+
+/// Bật tự khởi động, trỏ tới `exe` (vd bản đã cài trong `%LOCALAPPDATA%\Programs`).
+pub fn set_for(exe: &std::path::Path) -> Result<(), String> {
+    let key = open(KEY_SET_VALUE).ok_or("Không mở được registry Run")?;
+    let cmd = HSTRING::from(command_for(&exe.to_string_lossy()));
+    let r = unsafe {
+        // REG_SZ: UTF-16 kèm `\0` cuối.
+        let bytes = std::slice::from_raw_parts(
+            cmd.as_ptr() as *const u8,
+            (cmd.len() + 1) * std::mem::size_of::<u16>(),
+        );
+        RegSetValueExW(key, VALUE, 0, REG_SZ, Some(bytes))
     };
     unsafe {
         let _ = RegCloseKey(key);

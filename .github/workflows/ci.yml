@@ -57,3 +57,8 @@ jobs:
       - name: Studio E2E
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\studio_e2e.ps1
+
+      - name: Install / uninstall / auto-update E2E
+        shell: powershell
+        timeout-minutes: 5
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install_e2e.ps1

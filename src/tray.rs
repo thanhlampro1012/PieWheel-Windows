@@ -22,6 +22,7 @@ pub const CMD_IMPORT: usize = 1006;
 pub const CMD_SUBMITTED: usize = 1007;
 pub const CMD_UPDATE: usize = 1008;
 pub const CMD_APPLOG: usize = 1009;
+pub const CMD_INSTALL: usize = 1010;
 
 fn copy_wide(dst: &mut [u16], s: &str) {
     let w: Vec<u16> = s.encode_utf16().collect();
@@ -306,6 +307,14 @@ pub fn show_menu(hwnd: HWND, vi: bool) -> usize {
             (w!("Check for updates…"), w!("PieWheel log (bug reports)"))
         };
         let _ = AppendMenuW(menu, MF_STRING, CMD_UPDATE, up);
+        if !crate::install::is_installed_copy() {
+            let inst = if vi {
+                w!("Cài đặt vào máy…")
+            } else {
+                w!("Install on this PC…")
+            };
+            let _ = AppendMenuW(menu, MF_STRING, CMD_INSTALL, inst);
+        }
         let _ = AppendMenuW(menu, MF_STRING, CMD_APPLOG, applog);
         let quit = if vi { w!("Thoát") } else { w!("Quit") };
         let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, quit);

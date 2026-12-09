@@ -51,6 +51,8 @@ pub struct AppConfig {
     pub update_checked_at: u64,
     /// Phiên bản đã báo cho người dùng (không báo lại cùng 1 bản).
     pub update_notified: String,
+    /// Hỏi "Cài vào máy?" khi chạy bản portable (chọn No → không hỏi lại).
+    pub ask_install: bool,
 }
 
 impl Default for AppConfig {
@@ -76,6 +78,7 @@ impl Default for AppConfig {
             check_updates: true,
             update_checked_at: 0,
             update_notified: String::new(),
+            ask_install: true,
         }
     }
 }

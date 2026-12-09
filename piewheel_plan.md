@@ -73,6 +73,7 @@
    - Giao diện Studio (cài MSSV/Họ tên, mẫu tên, phím kích hoạt, `VI | EN`, Start with Windows).
    - *Bổ sung sau v2.0:* Studio có tab **Profiles** (thêm/xóa/đặt mặc định profile, app tự kích hoạt, 6 hành động mỗi profile; lệnh `run` gõ chung 1 ô, tách bằng `profiles::split_cmd`).
    - *v2.2:* thư viện ~190 hành động chia 11 nhóm (`src/presets.rs`) + tìm không dấu, hành động riêng xếp trước chip có sẵn, Studio dùng bằng bàn phím, danh sách profile cuộn/sắp xếp, nhập/xuất trong Studio; báo bản mới (WinHTTP, 1 lần/ngày), log sự cố (`src/crashlog.rs`), fallback WARP; CI chạy `--self-test`, `--soak`, `scripts/studio_e2e.ps1`.
+   - *v2.3:* trình cài đặt nằm sẵn trong exe (`src/install.rs`: per-user, Start Menu, Settings → Apps, `--uninstall`), tự cập nhật (tải exe của release, kiểm kích thước + SHA-256, đổi tên `.old` rồi khởi động lại với `--wait`); CI chạy thêm `scripts/install_e2e.ps1`.
    - Kênh IPC nhẹ (Win32 `WM_COPYDATA` / Named Pipe) gửi thông báo HUD sang `Dynamic-Island-Windows`.
    - Thiết lập `.github/workflows/ci.yml` và `release.yml` tự build Release `.exe`.
    - *Ghi chú triển khai:* cánh 6h nhận app theo tên `.exe` — Explorer → Nộp bài (chưa có MSSV thì mở Studio), trình duyệt (Chrome/Edge/Cốc Cốc/Firefox/Brave…) → Copy link tab (`Ctrl+L` → `Ctrl+C` → `Esc`), VS Code/Cursor → Format (`Shift+Alt+F`), app khác → Kính lúp. Studio mở từ tray (hoặc `piewheel.exe --studio`); Start with Windows ghi `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\PieWheel`.
