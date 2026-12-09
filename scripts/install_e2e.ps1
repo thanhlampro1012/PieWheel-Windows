@@ -25,6 +25,8 @@ function CloseRunning {
     $h = [W]::FindWindow("PieWheelOverlay", "PieWheel")
     if ($h -ne [IntPtr]::Zero) { [W]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
     for ($i = 0; $i -lt 50 -and [W]::FindWindow("PieWheelOverlay", "PieWheel") -ne [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 200 }
+    # Cho tien trinh thoat han (nha mutex), khong chi cua so.
+    Get-Process -Name piewheel -ErrorAction SilentlyContinue | ForEach-Object { $_.WaitForExit(10000) | Out-Null }
 }
 function RunningFrom($path) {
     @(Get-Process -Name piewheel -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $path }).Count -gt 0
@@ -76,7 +78,7 @@ try {
         $rel = Invoke-RestMethod "https://api.github.com/repos/thanhlampro1012/PieWheel-Windows/releases/latest" -Headers @{ "User-Agent" = "PieWheel-CI" }
         $asset = $rel.assets | Where-Object { $_.name -like "*-x64.exe" } | Select-Object -First 1
         $want = ($asset.digest -replace "^sha256:", "").ToLower()
-        Start-Process $inst -ArgumentList "--pretend-version=0.0.1", "--update-now" | Out-Null
+        Start-Process $inst -ArgumentList "--wait", "--pretend-version=0.0.1", "--update-now" | Out-Null
         $ok = WaitFor { (Test-Path $inst) -and ((Get-FileHash $inst -Algorithm SHA256).Hash.ToLower() -eq $want) } 60
         Check $ok "Tu cap nhat len $($rel.tag_name) (SHA-256 khop GitHub)"
         # Ban v2.2.0 chua biet --wait nen co the khong tu mo lai; tu v2.3.0 tro di phai mo lai.
@@ -99,6 +101,10 @@ finally {
     }
 }
 
-if ($fails.Count -gt 0) { Write-Host "INSTALL E2E FAIL ($($fails.Count))"; exit 1 }
+if ($fails.Count -gt 0) {
+    $logPath = "$Dir\roaming\PieWheel\piewheel.log"
+    if (Test-Path $logPath) { Write-Host "--- piewheel.log ---"; Get-Content $logPath -Encoding UTF8 -Tail 20 }
+    Write-Host "INSTALL E2E FAIL ($($fails.Count))"; exit 1
+}
 Write-Host "INSTALL E2E OK"
 exit 0
