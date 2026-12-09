@@ -65,7 +65,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     KillTimer, LoadCursorW, PeekMessageW, PostQuitMessage, RegisterClassExW,
     RegisterWindowMessageW, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, HTTRANSPARENT,
     HWND_TOPMOST, IDC_ARROW, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
-    WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED, WM_NCHITTEST, WM_QUIT, WM_RBUTTONUP, WM_TIMER,
+    WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY, WM_DPICHANGED, WM_NCHITTEST, WM_QUIT, WM_RBUTTONUP, WM_TIMER,
     WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_POPUP,
 };
@@ -74,6 +74,8 @@ const TIMER_IDLE_TRIM: usize = 1;
 const TIMER_CAPS_HOLD: usize = 2;
 /// Chế độ dev `--overlay=...`: tự thoát khi overlay + thẻ kết quả đã đóng.
 const TIMER_DEV_EXIT: usize = 3;
+/// Island nhờ mở SnapLens → chờ chút cho Island thu panel lại rồi mới chụp màn hình.
+const TIMER_ISLAND_SNAPLENS: usize = 4;
 /// Thả trong khoảng này (ms) mà chưa hất → chế độ chạm nhanh.
 const TAP_MS: u64 = 300;
 /// Sau khi ẩn bao lâu thì giải phóng GPU device + trim RAM (ms).
@@ -876,6 +878,41 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             return LRESULT(0);
         }
+        WM_COPYDATA => {
+            use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+            let cds = lparam.0 as *const COPYDATASTRUCT;
+            if cds.is_null() {
+                return LRESULT(0);
+            }
+            let cds = &*cds;
+            if cds.dwData != island::MAGIC || cds.lpData.is_null() || cds.cbData > 4096 {
+                return LRESULT(0);
+            }
+            let bytes = std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
+            return match island::parse_request(bytes) {
+                Some(island::Request::SnapLens) => {
+                    // Trả lời ngay (Island đang chờ), chụp sau ~180ms khi panel Island đã thu lại.
+                    let _ = SetTimer(hwnd, TIMER_ISLAND_SNAPLENS, 180, None);
+                    LRESULT(1)
+                }
+                None => LRESULT(0),
+            };
+        }
+        WM_TIMER if wparam.0 == TIMER_ISLAND_SNAPLENS => {
+            let _ = KillTimer(hwnd, TIMER_ISLAND_SNAPLENS);
+            log_line("Island yêu cầu mở SnapLens");
+            let vi = with_app(|a| {
+                if a.visible {
+                    a.hide_now();
+                }
+                a.cfg.is_vi()
+            })
+            .unwrap_or(true);
+            if let Err(e) = overlay::start(overlay::Mode::Lens, vi) {
+                log_line(&format!("SnapLens (Island): {e}"));
+            }
+            return LRESULT(0);
+        }
         WM_TIMER if wparam.0 == TIMER_DEV_EXIT => {
             if !overlay::is_open() && !card::is_open() && !studio::is_open() && pin::count() == 0 {
                 let _ = DestroyWindow(hwnd);
@@ -1089,6 +1126,15 @@ fn main() {
         }
     };
     actions::set_main_hwnd(hwnd);
+    // Cho Island gửi WM_COPYDATA (nút Chụp vùng) kể cả khi PieWheel chạy quyền Admin.
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::ChangeWindowMessageFilterEx(
+            hwnd,
+            WM_COPYDATA,
+            windows::Win32::UI::WindowsAndMessaging::MSGFLT_ALLOW,
+            None,
+        );
+    }
     let mut app = App::new(hwnd, cfg);
     app.taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
     APP.with(|c| *c.borrow_mut() = Some(app));

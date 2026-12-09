@@ -36,9 +36,18 @@ fn class_name(hwnd: HWND) -> String {
 
 /// Cửa sổ thuộc shell (desktop, taskbar) — không thao tác lên chúng.
 fn is_shell_window(hwnd: HWND) -> bool {
+    is_ignored_class(&class_name(hwnd))
+}
+
+/// Desktop / taskbar / thanh Dynamic Island: không phải "cửa sổ đích" để snap / ghim / làm mờ.
+fn is_ignored_class(class: &str) -> bool {
     matches!(
-        class_name(hwnd).as_str(),
-        "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+        class,
+        "Progman"
+            | "WorkerW"
+            | "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "DynamicRustNativeIsland"
     )
 }
 
@@ -287,6 +296,13 @@ pub fn snap(hwnd: HWND, side: Side) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn island_is_not_a_target() {
+        assert!(is_ignored_class("DynamicRustNativeIsland"));
+        assert!(is_ignored_class("Shell_TrayWnd"));
+        assert!(!is_ignored_class("Chrome_WidgetWin_1"));
+    }
 
     #[test]
     fn opacity_steps() {

@@ -3,7 +3,11 @@
 //! Giao thức (v1):
 //! - Cửa sổ nhận: class `DynamicRustNativeIsland`.
 //! - `COPYDATASTRUCT.dwData` = [`MAGIC`] (`"PWHE"`), `lpData` = JSON UTF-8 (không có `\0` cuối):
-//!   `{"v":1,"app":"PieWheel","kind":"info"|"error","title":"…","body":"…"}`.
+//!   `{"v":1,"app":"PieWheel","kind":"info"|"error","title":"…","body":"…"}`, hoặc
+//!   `{"v":1,"app":"PieWheel","kind":"clip_quiet","ms":2000}` = nhờ Island bỏ qua clipboard
+//!   trong `ms` (PieWheel đang copy/dán tạm, không để rác lịch sử Clip / Mini Preview).
+//! - Chiều Island → PieWheel: `{"v":1,"app":"DynamicIsland","kind":"snaplens"}` gửi tới cửa sổ
+//!   `PieWheelOverlay` = nút *Chụp vùng* của Island mở SnapLens (xem [`parse_request`]).
 //! - Island xử lý xong trả về `1` (TRUE). Trả `0` / không có Island → PieWheel tự hiện
 //!   balloon ở khay hệ thống như cũ.
 //!
@@ -28,6 +32,8 @@ struct Payload<'a> {
     kind: &'a str,
     title: &'a str,
     body: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ms: Option<u32>,
 }
 
 pub fn payload(title: &str, body: &str, error: bool) -> String {
@@ -37,12 +43,58 @@ pub fn payload(title: &str, body: &str, error: bool) -> String {
         kind: if error { "error" } else { "info" },
         title,
         body,
+        ms: None,
     })
     .unwrap_or_default()
 }
 
+pub fn quiet_payload(ms: u32) -> String {
+    serde_json::to_string(&Payload {
+        v: 1,
+        app: "PieWheel",
+        kind: "clip_quiet",
+        title: "",
+        body: "",
+        ms: Some(ms),
+    })
+    .unwrap_or_default()
+}
+
+/// Yêu cầu từ Island gửi sang PieWheel.
+#[derive(Debug, PartialEq)]
+pub enum Request {
+    /// Nút *Chụp vùng* trên Island → mở SnapLens.
+    SnapLens,
+}
+
+pub fn parse_request(bytes: &[u8]) -> Option<Request> {
+    if bytes.len() > 4096 {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    if v.get("v")?.as_u64()? != 1 {
+        return None;
+    }
+    match v.get("kind")?.as_str()? {
+        "snaplens" => Some(Request::SnapLens),
+        _ => None,
+    }
+}
+
+/// Nhờ Island bỏ qua thay đổi clipboard trong `ms` tới (Text Tools copy/dán tạm).
+pub fn clip_quiet(ms: u32) {
+    let main = crate::actions::main_hwnd();
+    if main != 0 {
+        send_json(HWND(main as *mut _), &quiet_payload(ms));
+    }
+}
+
 /// Gửi thông báo lên Island HUD. `true` = Island đã nhận và hiển thị.
 pub fn send(from: HWND, title: &str, body: &str, error: bool) -> bool {
+    send_json(from, &payload(title, body, error))
+}
+
+fn send_json(from: HWND, json: &str) -> bool {
     unsafe {
         let Ok(island) = FindWindowW(w!("DynamicRustNativeIsland"), PCWSTR::null()) else {
             return false;
@@ -50,7 +102,6 @@ pub fn send(from: HWND, title: &str, body: &str, error: bool) -> bool {
         if island.0.is_null() {
             return false;
         }
-        let json = payload(title, body, error);
         let cds = COPYDATASTRUCT {
             dwData: MAGIC,
             cbData: json.len() as u32,
@@ -193,6 +244,21 @@ mod tests {
         assert_eq!(v["kind"], "info");
         assert_eq!(v["body"], "Đã nộp \"Lab3\"");
         assert!(payload("a", "b", true).contains("\"error\""));
+        assert!(!payload("a", "b", true).contains("ms"));
+        let q: serde_json::Value = serde_json::from_str(&quiet_payload(2000)).unwrap();
+        assert_eq!(q["kind"], "clip_quiet");
+        assert_eq!(q["ms"], 2000);
+    }
+
+    #[test]
+    fn parses_island_requests() {
+        assert_eq!(
+            parse_request(br#"{"v":1,"app":"DynamicIsland","kind":"snaplens"}"#),
+            Some(Request::SnapLens)
+        );
+        assert_eq!(parse_request(br#"{"v":2,"kind":"snaplens"}"#), None);
+        assert_eq!(parse_request(br#"{"v":1,"kind":"format_c"}"#), None);
+        assert_eq!(parse_request(b"junk"), None);
     }
 
     #[test]

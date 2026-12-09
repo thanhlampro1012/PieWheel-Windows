@@ -175,6 +175,8 @@ pub fn spawn_submit(main: isize, explorer_hwnd: isize, cfg: AppConfig) {
 pub fn spawn_text(main: isize, mode: TextMode, vi: bool) {
     std::thread::spawn(move || {
         clipboard::wait_modifiers_released();
+        // Copy/dán tạm → nhờ Island không ghi vào lịch sử Clip / không hiện Mini Preview.
+        crate::island::clip_quiet(2000);
         let title = mode.label(vi);
         if mode == TextMode::PlainPaste {
             match clipboard::read_text() {
@@ -358,6 +360,7 @@ pub fn spawn_custom(
                         window_ops::focus(HWND(t as *mut _));
                         std::thread::sleep(std::time::Duration::from_millis(60));
                     }
+                    crate::island::clip_quiet(1500);
                     text = clipboard::copy_selection().unwrap_or_default();
                 }
                 if act.args.contains("{file}") && explorer_target {

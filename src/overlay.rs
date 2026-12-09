@@ -59,6 +59,9 @@ struct Overlay {
     ruler: Option<((i32, i32), (i32, i32))>,
     ruler_copied: bool,
     closing: bool,
+    /// Đã từng lên foreground chưa. Mở từ app khác (nút Chụp vùng của Island) có thể không
+    /// được Windows cho foreground → không coi `WA_INACTIVE` đầu tiên là Alt+Tab bỏ đi.
+    activated: bool,
 }
 
 impl Drop for Overlay {
@@ -599,9 +602,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_ACTIVATE => {
             if (wparam.0 & 0xffff) as u32 == WA_INACTIVE {
                 // Người dùng Alt+Tab sang app khác → hủy.
-                if with_ov(|o| o.press.is_none()).unwrap_or(false) {
+                if with_ov(|o| o.activated && o.press.is_none()).unwrap_or(false) {
                     finish(Finish::Cancel);
                 }
+            } else {
+                with_ov(|o| o.activated = true);
             }
         }
         WM_DESTROY => {
@@ -705,6 +710,7 @@ pub fn start(mode: Mode, vi: bool) -> Result<(), String> {
             ruler: None,
             ruler_copied: false,
             closing: false,
+            activated: false,
         })
     });
     unsafe {

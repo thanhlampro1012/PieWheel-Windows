@@ -104,7 +104,7 @@ Mục tiêu của **`v2.0`** là biến `PieWheel` từ một radial menu 6 cán
 - **Profiles:** `profiles` + `active_profile` trong `config.json`; cuộn chuột ở tâm để đổi; tray → *Xuất/Nhập profiles…*. Mỗi `actions[]` = `{label, slot: "6h", kind: keys|url|open|run, value, args}` (`args` nhận `{text}`, `{file}`), hiện thành chip trên cánh `slot`.
 - **Smart Submit Pro:** `folder_templates` (thư mục → mẫu), biến `{ThuMuc}`, `{N}` tự tăng, `submit_max_mb`, nhật ký `%APPDATA%\PieWheel\submissions_log.json`.
 - **SnapLens Pro:** nút *Ghim ảnh* và *Bảng MD/CSV* trên thẻ kết quả; chip 2h *Ghim vùng* ghim thẳng không OCR.
-- **Island:** đọc `accentColor` + `fontFamily/fontScale/fontWeight` từ `%APPDATA%\DynamicRust\config.json` (font áp cho chữ trên vòng tròn; icon tray đổi màu theo accent); sự kiện OCR / ghim ảnh / nộp bài gửi qua `WM_COPYDATA`. Phía Island vẫn cần thêm handler nhận.
+- **Island (chia việc, không trùng tính năng):** đọc `accentColor` + `fontFamily/fontScale/fontWeight` từ `%APPDATA%\DynamicRust\config.json` (icon tray đổi màu theo accent); thông báo PieWheel hiện trên HUD của Island qua `WM_COPYDATA` (Island ẩn → balloon); Text Tools báo `clip_quiet` để lịch sử Clip của Island không bị rác; nút *Chụp vùng* của Island mở SnapLens (`kind: snaplens`); Alt+RightClick lên Island không coi Island là cửa sổ đích. Phía Island: `src/piewheel_link.rs`.
 
 ---
 
