@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod actions;
+mod appicon;
 mod autostart;
 mod caps;
 mod capture;
@@ -282,7 +283,9 @@ impl App {
             .target
             .map(context::detect)
             .unwrap_or(context::AppKind::Other);
-        island::sync_theme();
+        if island::sync_theme() {
+            tray::refresh_icon(self.hwnd);
+        }
         let exe = self.target.and_then(context::exe_name);
         self.profile = profiles::pick(&self.cfg.profiles, self.cfg.active_profile, exe.as_deref());
         let vi = self.cfg.is_vi();
@@ -1117,8 +1120,8 @@ fn main() {
         log_line(&format!("Lỗi cài hook: {e}"));
         std::process::exit(1);
     }
-    tray::add(hwnd);
     island::sync_theme();
+    tray::add(hwnd);
     // Trim RAM ngay sau khởi động để đạt mục tiêu < 6 MB khi rảnh.
     unsafe {
         SetTimer(hwnd, TIMER_IDLE_TRIM, 1500, None);

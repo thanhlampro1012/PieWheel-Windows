@@ -7,9 +7,9 @@ use windows::Win32::UI::Shell::{
     NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW, SetForegroundWindow,
-    TrackPopupMenu, IDI_APPLICATION, MF_GRAYED, MF_SEPARATOR, MF_STRING, SW_SHOWNORMAL,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP,
+    AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, GetSystemMetrics,
+    LoadIconW, SetForegroundWindow, TrackPopupMenu, HICON, IDI_APPLICATION, MF_GRAYED, MF_SEPARATOR, MF_STRING, SW_SHOWNORMAL,
+    SM_CXSMICON, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP,
 };
 
 pub const WM_TRAY: u32 = WM_APP + 10;
@@ -163,11 +163,46 @@ fn data(hwnd: HWND) -> NOTIFYICONDATAW {
     }
 }
 
+/// Icon PieWheel hiện tại (theo màu accent); tạo lại khi accent đổi.
+static ICON: std::sync::Mutex<Option<(u32, isize)>> = std::sync::Mutex::new(None);
+
+fn icon() -> HICON {
+    let accent = crate::theme::accent_rgb();
+    let Ok(mut cur) = ICON.lock() else {
+        return HICON::default();
+    };
+    if let Some((a, h)) = *cur {
+        if a == accent {
+            return HICON(h as *mut _);
+        }
+    }
+    let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.clamp(16, 64) as u32;
+    let Some(new) = crate::appicon::create(size, accent) else {
+        return unsafe { LoadIconW(None, IDI_APPLICATION).unwrap_or_default() };
+    };
+    if let Some((_, old)) = cur.replace((accent, new.0 as isize)) {
+        unsafe {
+            let _ = DestroyIcon(HICON(old as *mut _));
+        }
+    }
+    new
+}
+
+/// Cập nhật icon tray (vd sau khi đổi màu accent theo Island).
+pub fn refresh_icon(hwnd: HWND) {
+    let mut d = data(hwnd);
+    d.uFlags = NIF_ICON;
+    d.hIcon = icon();
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
+    }
+}
+
 pub fn add(hwnd: HWND) {
     let mut d = data(hwnd);
     d.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     d.uCallbackMessage = WM_TRAY;
-    d.hIcon = unsafe { LoadIconW(None, IDI_APPLICATION).unwrap_or_default() };
+    d.hIcon = icon();
     copy_wide(&mut d.szTip, "PieWheel — Giữ CapsLock để mở");
     unsafe {
         let _ = Shell_NotifyIconW(NIM_ADD, &d);

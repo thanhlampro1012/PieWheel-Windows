@@ -50,6 +50,10 @@ pub fn accent() -> Rgba {
     Rgba::hex(ACCENT_RGB.load(std::sync::atomic::Ordering::Relaxed), 1.0)
 }
 
+pub fn accent_rgb() -> u32 {
+    ACCENT_RGB.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn set_accent(rgb: u32) {
     ACCENT_RGB.store(rgb & 0xff_ffff, std::sync::atomic::Ordering::Relaxed);
 }

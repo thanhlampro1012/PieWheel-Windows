@@ -100,24 +100,30 @@ pub fn accent_from_config(json: &str) -> Option<u32> {
 }
 
 /// Đồng bộ màu nhấn theo Island (chỉ đọc lại khi file cấu hình của Island thay đổi).
-pub fn sync_theme() {
+/// Trả `true` nếu màu accent vừa đổi.
+pub fn sync_theme() -> bool {
     use std::sync::Mutex;
     static SEEN: Mutex<Option<std::time::SystemTime>> = Mutex::new(None);
     let path = island_config_path();
     let Ok(mtime) = std::fs::metadata(&path).and_then(|m| m.modified()) else {
-        return;
+        return false;
     };
-    let Ok(mut seen) = SEEN.lock() else { return };
+    let Ok(mut seen) = SEEN.lock() else {
+        return false;
+    };
     if *seen == Some(mtime) {
-        return;
+        return false;
     }
     *seen = Some(mtime);
     if let Some(rgb) = std::fs::read_to_string(&path)
         .ok()
         .and_then(|s| accent_from_config(&s))
     {
+        let changed = crate::theme::accent_rgb() != rgb;
         crate::theme::set_accent(rgb);
+        return changed;
     }
+    false
 }
 
 #[cfg(test)]

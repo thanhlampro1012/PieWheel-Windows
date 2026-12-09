@@ -867,6 +867,16 @@ pub fn open() {
     let font_bold = gdi::font(px(12.0), true);
     let font_title = gdi::font(px(19.0), true);
     let fonts = [font, font_small, font_bold, font_title];
+    // Studio mở nhiều lần → chỉ tạo icon 1 lần (RegisterClassExW lần sau sẽ bỏ qua).
+    fn studio_icon() -> windows::Win32::UI::WindowsAndMessaging::HICON {
+        static ICON: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+        let h = *ICON.get_or_init(|| {
+            crate::appicon::create(32, crate::theme::accent_rgb())
+                .map(|i| i.0 as isize)
+                .unwrap_or(0)
+        });
+        windows::Win32::UI::WindowsAndMessaging::HICON(h as *mut _)
+    }
     let free_fonts = || unsafe {
         for f in fonts {
             let _ = DeleteObject(f);
@@ -884,6 +894,7 @@ pub fn open() {
             lpfnWndProc: Some(wndproc),
             hInstance: hinst.into(),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hIcon: studio_icon(),
             lpszClassName: class,
             ..Default::default()
         };
