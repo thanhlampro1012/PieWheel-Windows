@@ -39,3 +39,21 @@ jobs:
 
       - name: Verify release build
         run: cargo build --release
+
+      # Kiểm thử chạy thật trên bản release (runner có desktop; không GPU → WARP).
+      - name: Smoke test (--self-test)
+        shell: pwsh
+        run: |
+          $p = Start-Process target\release\piewheel.exe -ArgumentList "--self-test" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { Get-Content "$env:APPDATA\PieWheel\piewheel.log" -ErrorAction SilentlyContinue; exit 1 }
+
+      - name: Resource leak test (--soak)
+        shell: pwsh
+        run: |
+          $p = Start-Process target\release\piewheel.exe -ArgumentList "--soak" -PassThru -Wait
+          Get-Content "$env:APPDATA\PieWheel\piewheel.log" -ErrorAction SilentlyContinue | Select-Object -Last 3
+          if ($p.ExitCode -ne 0) { exit 1 }
+
+      - name: Studio E2E
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\studio_e2e.ps1

@@ -20,6 +20,8 @@ pub const CMD_LOG: usize = 1004;
 pub const CMD_EXPORT: usize = 1005;
 pub const CMD_IMPORT: usize = 1006;
 pub const CMD_SUBMITTED: usize = 1007;
+pub const CMD_UPDATE: usize = 1008;
+pub const CMD_APPLOG: usize = 1009;
 
 fn copy_wide(dst: &mut [u16], s: &str) {
     let w: Vec<u16> = s.encode_utf16().collect();
@@ -84,7 +86,7 @@ pub fn open_folder(path: &std::path::Path) {
 }
 
 /// Hộp thoại chọn file `.json` (lưu hoặc mở).
-fn file_dialog(owner: HWND, save: bool, title: &str) -> Option<std::path::PathBuf> {
+pub fn file_dialog(owner: HWND, save: bool, title: &str) -> Option<std::path::PathBuf> {
     use windows::Win32::UI::Controls::Dialogs::{
         GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
         OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
@@ -297,6 +299,14 @@ pub fn show_menu(hwnd: HWND, vi: bool) -> usize {
         };
         let _ = AppendMenuW(menu, MF_STRING, CMD_EXPORT, ex);
         let _ = AppendMenuW(menu, MF_STRING, CMD_IMPORT, im);
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        let (up, applog) = if vi {
+            (w!("Kiểm tra bản mới…"), w!("Nhật ký PieWheel (báo lỗi)"))
+        } else {
+            (w!("Check for updates…"), w!("PieWheel log (bug reports)"))
+        };
+        let _ = AppendMenuW(menu, MF_STRING, CMD_UPDATE, up);
+        let _ = AppendMenuW(menu, MF_STRING, CMD_APPLOG, applog);
         let quit = if vi { w!("Thoát") } else { w!("Quit") };
         let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, quit);
         let mut pt = POINT::default();

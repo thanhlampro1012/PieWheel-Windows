@@ -221,6 +221,20 @@ pub fn validate(list: &[Profile], vi: bool) -> Result<(), (usize, String)> {
     Ok(())
 }
 
+/// `https://…`, `mailto:`, `ms-settings:display`, `spotify:` có scheme;
+/// `github.com`, `localhost:3000` (sau `:` là số cổng) thì không.
+pub fn has_scheme(v: &str) -> bool {
+    let Some((head, rest)) = v.trim().split_once(':') else {
+        return false;
+    };
+    let ok_head = head.len() >= 2
+        && head.starts_with(|c: char| c.is_ascii_alphabetic())
+        && head
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    ok_head && !rest.starts_with(|c: char| c.is_ascii_digit()) || rest.starts_with("//")
+}
+
 /// Chuẩn hóa để lưu: cắt khoảng trắng, bỏ hàng trống, URL thiếu scheme → thêm `https://`.
 pub fn clean(list: &[Profile]) -> Vec<Profile> {
     list.iter()
@@ -239,8 +253,7 @@ pub fn clean(list: &[Profile]) -> Vec<Profile> {
                         value: a.value.trim().to_string(),
                         args: a.args.trim().to_string(),
                     };
-                    let v = a.value.to_ascii_lowercase();
-                    if a.kind == "url" && !v.contains("://") && !v.starts_with("mailto:") {
+                    if a.kind == "url" && !has_scheme(&a.value) {
                         a.value = format!("https://{}", a.value);
                     }
                     a
@@ -292,8 +305,31 @@ pub fn parse_keys(s: &str) -> Option<(Vec<VIRTUAL_KEY>, VIRTUAL_KEY)> {
         "pgup" | "pageup" => VK_PRIOR,
         "pgdn" | "pagedown" => VK_NEXT,
         "del" | "delete" => VK_DELETE,
+        "ins" | "insert" => VK_INSERT,
         "backspace" => VK_BACK,
         "`" | "~" => VK_OEM_3,
+        // Dấu câu: dùng tên (`Ctrl+Plus`) vì `+` là ký tự nối tổ hợp.
+        "plus" | "=" => VK_OEM_PLUS,
+        "minus" | "-" => VK_OEM_MINUS,
+        "period" | "." => VK_OEM_PERIOD,
+        "comma" | "," => VK_OEM_COMMA,
+        "slash" | "/" => VK_OEM_2,
+        "backslash" | "\\" => VK_OEM_5,
+        "semicolon" | ";" => VK_OEM_1,
+        "[" => VK_OEM_4,
+        "]" => VK_OEM_6,
+        "'" | "quote" => VK_OEM_7,
+        "prtsc" | "printscreen" => VK_SNAPSHOT,
+        "pause" => VK_PAUSE,
+        "apps" | "menu" => VK_APPS,
+        // Phím media / âm lượng (gửi toàn hệ thống, app nào đang phát nhạc cũng nhận).
+        "playpause" => VK_MEDIA_PLAY_PAUSE,
+        "medianext" => VK_MEDIA_NEXT_TRACK,
+        "mediaprev" => VK_MEDIA_PREV_TRACK,
+        "mediastop" => VK_MEDIA_STOP,
+        "volup" => VK_VOLUME_UP,
+        "voldown" => VK_VOLUME_DOWN,
+        "volmute" | "mute" => VK_VOLUME_MUTE,
         _ => return None,
     };
     Some((mods, key))
@@ -413,6 +449,19 @@ mod tests {
         assert!(parse_keys("Ctrl+").is_none());
         assert!(parse_keys("Hyper+K").is_none());
         assert!(parse_keys("F30").is_none());
+        assert_eq!(parse_keys("Ctrl+Plus").unwrap().1, VK_OEM_PLUS);
+        assert_eq!(parse_keys("Ctrl+Slash").unwrap().1, VK_OEM_2);
+        assert_eq!(parse_keys("Ctrl+\\").unwrap().1, VK_OEM_5);
+        assert_eq!(
+            parse_keys("Win+Period").unwrap(),
+            (vec![VK_LWIN], VK_OEM_PERIOD)
+        );
+        assert_eq!(
+            parse_keys("PlayPause").unwrap(),
+            (vec![], VK_MEDIA_PLAY_PAUSE)
+        );
+        assert_eq!(parse_keys("Ctrl+Shift+[").unwrap().1, VK_OEM_4);
+        assert_eq!(parse_keys("Win+PrtSc").unwrap().1, VK_SNAPSHOT);
     }
 
     #[test]
@@ -539,6 +588,18 @@ mod tests {
         assert_eq!(c[0].apps, vec!["code.exe"]);
         assert_eq!(c[0].actions[0].value, "https://github.com");
         assert_eq!(c[0].actions[1].value, "mailto:a@b.c");
+        for (v, want) in [
+            ("https://a.com", true),
+            ("ms-settings:display", true),
+            ("shell:Downloads", true),
+            ("spotify:", true),
+            ("github.com", false),
+            ("localhost:3000", false),
+            ("a.com:8080/x", false),
+            ("http://localhost:3000", true),
+        ] {
+            assert_eq!(has_scheme(v), want, "{v}");
+        }
         assert_eq!(
             parse_apps("a.exe, b.exe;;c.exe"),
             vec!["a.exe", "b.exe", "c.exe"]

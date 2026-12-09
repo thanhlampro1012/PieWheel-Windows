@@ -21,7 +21,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
     D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1_THREADING_MODE_SINGLE_THREADED,
 };
-use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
 };
@@ -212,19 +212,28 @@ fn build_sector(factory: &ID2D1Factory1, slot: Slot) -> Result<ID2D1PathGeometry
 impl Renderer {
     pub fn new(hwnd: HWND, phys: u32, dpi: f32) -> Result<Self, String> {
         unsafe {
+            // GPU trước; không có (Remote Desktop, driver lỗi, máy ảo CI) → WARP (render bằng CPU).
             let mut d3d = None;
-            D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
-                None,
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                None,
-                D3D11_SDK_VERSION,
-                Some(&mut d3d),
-                None,
-                None,
-            )
-            .map_err(|e| format!("D3D11CreateDevice: {e}"))?;
+            let mut last_err = String::new();
+            for driver in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
+                match D3D11CreateDevice(
+                    None,
+                    driver,
+                    None,
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    None,
+                    D3D11_SDK_VERSION,
+                    Some(&mut d3d),
+                    None,
+                    None,
+                ) {
+                    Ok(()) => break,
+                    Err(e) => last_err = format!("D3D11CreateDevice: {e}"),
+                }
+            }
+            if d3d.is_none() {
+                return Err(last_err);
+            }
             let d3d = d3d.ok_or("Không có D3D11 device")?;
             let dxgi: IDXGIDevice = d3d.cast().map_err(|e| format!("IDXGIDevice: {e}"))?;
 

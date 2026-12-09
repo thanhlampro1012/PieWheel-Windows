@@ -37,7 +37,7 @@ pub struct Notice {
     pub error: bool,
 }
 
-fn notify(main: isize, title: &str, body: String, error: bool) {
+pub(crate) fn notify(main: isize, title: &str, body: String, error: bool) {
     let n = Box::new(Notice {
         title: title.to_string(),
         body,

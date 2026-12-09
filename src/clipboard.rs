@@ -9,7 +9,10 @@ use windows::Win32::System::DataExchange::{
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_APPS, VK_C, VK_CONTROL, VK_DELETE,
+    VK_DOWN, VK_END, VK_HOME, VK_INSERT, VK_LEFT, VK_LWIN, VK_MEDIA_NEXT_TRACK,
+    VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MEDIA_STOP, VK_MENU, VK_NEXT, VK_PRIOR, VK_RIGHT,
+    VK_RWIN, VK_SHIFT, VK_SNAPSHOT, VK_UP, VK_V, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
 };
 
 const CF_UNICODETEXT: u32 = 13;
@@ -89,7 +92,39 @@ pub fn write_text(text: &str) -> bool {
     }
 }
 
-fn key(vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+/// Phím "mở rộng" (mũi tên, Home/End, Ins/Del, Win phải, media…) cần cờ
+/// `KEYEVENTF_EXTENDEDKEY`, nếu không vài app hiểu nhầm thành phím số bên phải.
+fn is_extended(vk: VIRTUAL_KEY) -> bool {
+    matches!(
+        vk,
+        VK_LEFT
+            | VK_RIGHT
+            | VK_UP
+            | VK_DOWN
+            | VK_HOME
+            | VK_END
+            | VK_PRIOR
+            | VK_NEXT
+            | VK_INSERT
+            | VK_DELETE
+            | VK_RWIN
+            | VK_LWIN
+            | VK_APPS
+            | VK_SNAPSHOT
+            | VK_MEDIA_PLAY_PAUSE
+            | VK_MEDIA_NEXT_TRACK
+            | VK_MEDIA_PREV_TRACK
+            | VK_MEDIA_STOP
+            | VK_VOLUME_UP
+            | VK_VOLUME_DOWN
+            | VK_VOLUME_MUTE
+    )
+}
+
+fn key(vk: VIRTUAL_KEY, mut flags: KEYBD_EVENT_FLAGS) -> INPUT {
+    if is_extended(vk) {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
@@ -156,4 +191,19 @@ pub fn paste_text(text: &str) -> bool {
     std::thread::sleep(Duration::from_millis(30));
     send_ctrl(VK_V);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extended_keys_flagged() {
+        let flags = |vk| unsafe { key(vk, Default::default()).Anonymous.ki.dwFlags };
+        assert!(flags(VK_LEFT).contains(KEYEVENTF_EXTENDEDKEY));
+        assert!(flags(VK_MEDIA_PLAY_PAUSE).contains(KEYEVENTF_EXTENDEDKEY));
+        assert!(!flags(VK_C).contains(KEYEVENTF_EXTENDEDKEY));
+        let up = unsafe { key(VK_UP, KEYEVENTF_KEYUP).Anonymous.ki.dwFlags };
+        assert!(up.contains(KEYEVENTF_KEYUP) && up.contains(KEYEVENTF_EXTENDEDKEY));
+    }
 }

@@ -15,6 +15,7 @@ mod card;
 mod clipboard;
 mod config;
 mod context;
+mod crashlog;
 mod explorer;
 mod gdi;
 mod geometry;
@@ -24,6 +25,7 @@ mod layout;
 mod ocr;
 mod overlay;
 mod pin;
+mod presets;
 mod profiles;
 mod qr;
 mod renderer;
@@ -36,6 +38,7 @@ mod table;
 mod textops;
 mod theme;
 mod tray;
+mod update;
 mod window_ops;
 mod zipstore;
 
@@ -79,10 +82,27 @@ const TIMER_CAPS_HOLD: usize = 2;
 const TIMER_DEV_EXIT: usize = 3;
 /// Island nhờ mở SnapLens → chờ chút cho Island thu panel lại rồi mới chụp màn hình.
 const TIMER_ISLAND_SNAPLENS: usize = 4;
+/// Kiểm tra bản mới: lần đầu sau 45 giây, sau đó mỗi 6 giờ (chỉ gọi mạng khi đã qua 1 ngày).
+const TIMER_UPDATE: usize = 5;
+const UPDATE_FIRST_MS: u32 = 45_000;
+const UPDATE_EVERY_MS: u32 = 6 * 60 * 60 * 1000;
 /// Thả trong khoảng này (ms) mà chưa hất → chế độ chạm nhanh.
 const TAP_MS: u64 = 300;
 /// Sau khi ẩn bao lâu thì giải phóng GPU device + trim RAM (ms).
 const IDLE_TRIM_MS: u32 = 20_000;
+
+/// Chip của hành động tự định nghĩa thuộc cánh `slot` (giữ thứ tự trong profile).
+fn custom_items(actions: &[profiles::CustomAction], slot: Slot) -> Vec<subs::SubItem> {
+    actions
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| profiles::slot_of(&a.slot) == Some(slot) && !a.label.trim().is_empty())
+        .map(|(i, a)| subs::SubItem {
+            label: a.label.chars().take(14).collect(),
+            action: subs::SubAction::Custom(i),
+        })
+        .collect()
+}
 
 fn log_line(msg: &str) {
     let dir = config::app_data_dir();
@@ -577,24 +597,19 @@ impl App {
 
     fn open_sub(&mut self, slot: Slot) {
         let has_target = self.target.is_some();
-        let mut items: Vec<subs::SubItem> = subs::items_for(slot, self.kind, self.cfg.is_vi())
+        let builtin = subs::items_for(slot, self.kind, self.cfg.is_vi())
             .into_iter()
-            .filter(|it| has_target || !subs::needs_target(it.action))
-            .collect();
-        // Hành động tự định nghĩa của profile đang dùng (tối đa 6 chip mỗi cánh).
-        if let Some(p) = self.cfg.profiles.get(self.profile) {
-            for (i, a) in p.actions.iter().enumerate() {
-                if items.len() >= 6 {
-                    break;
-                }
-                if profiles::slot_of(&a.slot) == Some(slot) && !a.label.trim().is_empty() {
-                    items.push(subs::SubItem {
-                        label: a.label.chars().take(14).collect(),
-                        action: subs::SubAction::Custom(i),
-                    });
-                }
-            }
-        }
+            .filter(|it| has_target || !subs::needs_target(it.action));
+        let custom = self
+            .cfg
+            .profiles
+            .get(self.profile)
+            .map(|p| custom_items(&p.actions, slot))
+            .unwrap_or_default();
+        // Hành động người dùng tự chọn đứng trước, chip có sẵn lấp chỗ còn lại (tối đa 6).
+        let mut items = custom;
+        items.extend(builtin);
+        items.truncate(6);
         // Island không có phím tắt toàn máy → Ghi chú nhanh / Tắt mic mở từ cánh 6h
         // (xếp sau hành động riêng của profile, chỉ dùng chỗ còn trống).
         if slot == Slot::Smart && island::running() {
@@ -939,6 +954,28 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             with_app(|a| a.idle_trim());
             return LRESULT(0);
         }
+        WM_TIMER if wparam.0 == TIMER_UPDATE => {
+            SetTimer(hwnd, TIMER_UPDATE, UPDATE_EVERY_MS, None);
+            let due = with_app(|a| {
+                update::due(
+                    a.cfg.check_updates,
+                    a.cfg.update_checked_at,
+                    update::now_secs(),
+                )
+            })
+            .unwrap_or(false);
+            if due {
+                update::spawn_check(hwnd.0 as isize, false);
+            }
+            return LRESULT(0);
+        }
+        update::PW_UPDATE => {
+            if lparam.0 != 0 {
+                let out = Box::from_raw(lparam.0 as *mut update::Outcome);
+                on_update_result(hwnd, *out);
+            }
+            return LRESULT(0);
+        }
         tray::WM_TRAY => {
             let ev = (lparam.0 & 0xffff) as u32;
             if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU {
@@ -954,6 +991,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         if let Some(d) = submit_pro::last_folder(&submit_pro::log_path()) {
                             tray::open_folder(&d);
                         }
+                    }
+                    tray::CMD_UPDATE => update::spawn_check(hwnd.0 as isize, true),
+                    tray::CMD_APPLOG => {
+                        log_line(&format!("Mở nhật ký (v{})", env!("CARGO_PKG_VERSION")));
+                        tray::open_in_notepad(&config::app_data_dir().join("piewheel.log"));
                     }
                     tray::CMD_EXPORT => tray::export_profiles(hwnd, vi),
                     tray::CMD_IMPORT if tray::import_profiles(hwnd, vi) => reload_config(),
@@ -1112,7 +1154,169 @@ fn self_test(hwnd: HWND, preview_sub: bool) -> i32 {
     code
 }
 
+/// Kết quả kiểm tra bản mới (chạy trên thread chính).
+fn on_update_result(hwnd: HWND, out: update::Outcome) {
+    let vi = with_app(|a| a.cfg.is_vi()).unwrap_or(true);
+    let main = hwnd.0 as isize;
+    let cur = env!("CARGO_PKG_VERSION");
+    let t = |v: &str, e: &str| if vi { v.to_string() } else { e.to_string() };
+    match out.latest {
+        Ok(tag) => {
+            let newer = update::is_newer(&tag, cur);
+            let mut cfg = config::load_config();
+            cfg.update_checked_at = update::now_secs();
+            // Mỗi phiên bản chỉ báo tự động 1 lần; bấm tay thì luôn báo.
+            let announce = newer && (out.manual || cfg.update_notified != tag);
+            if announce {
+                cfg.update_notified = tag.clone();
+            }
+            let _ = config::save_config(&cfg);
+            reload_config();
+            log_line(&format!("Kiểm tra bản mới: {tag} (đang dùng v{cur})"));
+            if newer && out.manual {
+                let url = windows::core::HSTRING::from(update::releases_url());
+                unsafe {
+                    windows::Win32::UI::Shell::ShellExecuteW(
+                        None,
+                        w!("open"),
+                        &url,
+                        None,
+                        None,
+                        windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+                    );
+                }
+            }
+            if announce {
+                actions::notify(
+                    main,
+                    &format!("PieWheel {tag}"),
+                    t(
+                        "Đã có bản mới — menu khay → Kiểm tra bản mới…",
+                        "Update available — tray menu → Check for updates…",
+                    ),
+                    false,
+                );
+            } else if out.manual {
+                actions::notify(
+                    main,
+                    "PieWheel",
+                    format!(
+                        "{} (v{cur})",
+                        t("Bạn đang dùng bản mới nhất", "You're on the latest version")
+                    ),
+                    false,
+                );
+            }
+        }
+        Err(e) => {
+            log_line(&format!("Kiểm tra bản mới lỗi: {e}"));
+            if out.manual {
+                actions::notify(
+                    main,
+                    &t("Không kiểm tra được bản mới", "Couldn't check for updates"),
+                    e,
+                    true,
+                );
+            }
+        }
+    }
+}
+
+/// Xử lý hết message đang chờ (dùng cho kiểm thử không có vòng lặp chính).
+fn pump() {
+    let mut msg = MSG::default();
+    unsafe {
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            dispatch(&msg);
+        }
+    }
+}
+
+/// (GDI objects, USER objects, private bytes, working set) của process này.
+fn resource_usage() -> (u32, u32, usize, usize) {
+    use windows::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    };
+    use windows::Win32::System::Threading::{GetGuiResources, GR_GDIOBJECTS, GR_USEROBJECTS};
+    unsafe {
+        let p = GetCurrentProcess();
+        let mut m = PROCESS_MEMORY_COUNTERS_EX {
+            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+            ..Default::default()
+        };
+        let _ = K32GetProcessMemoryInfo(p, &mut m as *mut _ as *mut PROCESS_MEMORY_COUNTERS, m.cb);
+        (
+            GetGuiResources(p, GR_GDIOBJECTS),
+            GetGuiResources(p, GR_USEROBJECTS),
+            m.PrivateUsage,
+            m.WorkingSetSize,
+        )
+    }
+}
+
+/// `--soak`: mở/đóng Studio và vòng tròn nhiều lần, so số GDI/USER object trước–sau
+/// để bắt rò rỉ tài nguyên. Kết quả ghi vào piewheel.log; exit 5 nếu rò rỉ.
+fn soak_test() -> i32 {
+    let (sw, sh) = unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+        (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN))
+    };
+    let wheel = || {
+        hook::set_active(hook::Source::Mouse);
+        with_app(|a| a.open(sw / 2, sh / 2));
+        run_loop(Some(40));
+    };
+    let studio_cycle = |i: usize| {
+        studio::open_page(i % 2 == 1);
+        pump();
+        studio::close_now();
+        pump();
+    };
+    // Khởi động trước: font, icon, renderer được tạo lần đầu (cache hợp lệ, không phải rò rỉ).
+    for i in 0..2 {
+        studio_cycle(i);
+        wheel();
+    }
+    with_app(|a| a.idle_trim());
+    let before = resource_usage();
+    for i in 0..30 {
+        studio_cycle(i);
+    }
+    for _ in 0..5 {
+        wheel();
+    }
+    with_app(|a| a.idle_trim());
+    trim_working_set();
+    let after = resource_usage();
+    let gdi = after.0 as i64 - before.0 as i64;
+    let user = after.1 as i64 - before.1 as i64;
+    let private_kb = (after.2 as i64 - before.2 as i64) / 1024;
+    let leak = gdi > 6 || user > 6;
+    log_line(&format!(
+        "soak: GDI {}→{} ({gdi:+}), USER {}→{} ({user:+}), private {:+} KB, working set sau trim {} KB → {}",
+        before.0,
+        after.0,
+        before.1,
+        after.1,
+        private_kb,
+        after.3 / 1024,
+        if leak { "RÒ RỈ" } else { "OK" }
+    ));
+    if leak {
+        5
+    } else {
+        0
+    }
+}
+
 fn main() {
+    crashlog::install();
+    if let Some(k) =
+        std::env::args().find_map(|a| a.strip_prefix("--crash-test=").map(String::from))
+    {
+        crashlog::crash_test(&k);
+    }
+    let soak = std::env::args().any(|a| a == "--soak");
     let preview_sub = std::env::args().any(|a| a.starts_with("--preview-sub"));
     let self_test_mode = preview_sub || std::env::args().any(|a| a == "--self-test");
     // Dev/smoke-test: mở thẳng overlay (không hook, không tray) — `--overlay=lens` | `--overlay=pick`.
@@ -1129,7 +1333,8 @@ fn main() {
     }
 
     // Single instance (self-test được phép chạy song song).
-    let _mutex = if self_test_mode || dev_overlay.is_some() || dev_studio {
+    let dev_mode = self_test_mode || dev_overlay.is_some() || dev_studio || soak;
+    let _mutex = if dev_mode {
         None
     } else {
         let m = unsafe { CreateMutexW(None, true, w!("Local\\PieWheel_SingleInstance")) };
@@ -1139,6 +1344,8 @@ fn main() {
         m.ok()
     };
 
+    // Lần đầu chạy (chưa có config) → hướng dẫn ngắn + mở Studio.
+    let first_run = !dev_mode && !config::config_file_path().exists();
     let cfg = config::load_config();
     apply_hook_config(&cfg);
 
@@ -1162,6 +1369,15 @@ fn main() {
     let mut app = App::new(hwnd, cfg);
     app.taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
     APP.with(|c| *c.borrow_mut() = Some(app));
+
+    if soak {
+        let code = soak_test();
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+        shutdown();
+        std::process::exit(code);
+    }
 
     if self_test_mode {
         let code = self_test(hwnd, preview_sub);
@@ -1202,8 +1418,28 @@ fn main() {
     // Trim RAM ngay sau khởi động để đạt mục tiêu < 6 MB khi rảnh.
     unsafe {
         SetTimer(hwnd, TIMER_IDLE_TRIM, 1500, None);
+        SetTimer(hwnd, TIMER_UPDATE, UPDATE_FIRST_MS, None);
     }
-    log_line("PieWheel khởi động");
+    if first_run {
+        let vi = with_app(|a| a.cfg.is_vi()).unwrap_or(true);
+        let (title, body) = if vi {
+            (
+                "Chào mừng đến PieWheel",
+                "Giữ CapsLock để mở vòng tròn. Gắn hành động riêng ở Studio → Profiles.",
+            )
+        } else {
+            (
+                "Welcome to PieWheel",
+                "Hold CapsLock to open the wheel. Add your own actions in Studio → Profiles.",
+            )
+        };
+        actions::notify(hwnd.0 as isize, title, body.to_string(), false);
+        studio::open();
+    }
+    log_line(&format!(
+        "PieWheel v{} khởi động",
+        env!("CARGO_PKG_VERSION")
+    ));
     let code = run_loop(None);
     shutdown();
     std::process::exit(code);

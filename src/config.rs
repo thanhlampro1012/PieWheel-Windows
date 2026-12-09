@@ -45,6 +45,12 @@ pub struct AppConfig {
     pub profiles: Vec<crate::profiles::Profile>,
     /// Profile đang chọn khi app đích không khớp profile nào.
     pub active_profile: usize,
+    /// Kiểm tra bản mới trên GitHub Releases (tối đa 1 lần/ngày, chỉ đọc số phiên bản).
+    pub check_updates: bool,
+    /// Lần kiểm tra gần nhất (giây Unix).
+    pub update_checked_at: u64,
+    /// Phiên bản đã báo cho người dùng (không báo lại cùng 1 bản).
+    pub update_notified: String,
 }
 
 impl Default for AppConfig {
@@ -67,6 +73,9 @@ impl Default for AppConfig {
             submit_max_mb: 20,
             profiles: crate::profiles::defaults(),
             active_profile: 0,
+            check_updates: true,
+            update_checked_at: 0,
+            update_notified: String::new(),
         }
     }
 }

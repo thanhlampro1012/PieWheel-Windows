@@ -27,7 +27,7 @@ Viết bằng **Rust + Win32 + Direct2D / DirectComposition** (không Electron, 
 
 Bấm nhanh `CapsLock` vẫn bật/tắt chữ HOA như bình thường. Trong Studio có thể bật thêm `Alt + Chuột phải` và `Alt + Q`. PieWheel tự tắt khi có app chạy toàn màn hình (game, phim).
 
-**Vòng phụ:** trỏ vào một cánh và **giữ yên ~220 ms** → các chip hành động con bung ra; thả trên chip để chạy.
+**Vòng phụ:** trỏ vào một cánh và **giữ yên ~220 ms** → các chip hành động con bung ra; thả trên chip để chạy. Hành động bạn tự gắn (xem *Profiles*) đứng trước, chip có sẵn lấp chỗ còn lại (tối đa 6 chip/cánh).
 
 ## 6 cánh
 
@@ -56,9 +56,29 @@ Chưa có MSSV thì PieWheel mở **Studio** để điền trước.
 
 Có 3 profile mặc định: **Học tập**, **Lập trình**, **Thiết kế**. Profile tự đổi theo app đang dùng (Word, VS Code, Figma…). Cuộn chuột ở tâm vòng tròn để đổi tay.
 
-Mỗi profile có thể thêm hành động riêng, hiện thành chip trên vòng phụ.
+Mỗi profile gắn được hành động riêng vào bất kỳ cánh nào, hiện thành chip trên vòng phụ — **không cố định**, bạn tự chọn.
 
-**Sửa trong Studio → tab Profiles:** thêm / xóa / đặt profile mặc định, nhập tên app (`code.exe, chrome.exe`) và tối đa 6 hành động mỗi profile. Bấm chip *Cánh* / *Loại* để đổi; với loại *Chạy*, gõ lệnh kèm tham số trong 1 ô (đường dẫn có dấu cách đặt trong `"…"`). URL thiếu `https://` được tự thêm; lỗi (vd tổ hợp phím sai) hiện ở chân cửa sổ và không lưu.
+**Studio → tab Profiles:**
+- Thêm / xóa / sắp xếp (▲▼) / đặt profile mặc định (★), tối đa 30 profile; nhập tên app (`code.exe, chrome.exe`) để tự chọn profile.
+- 7 hàng hành động mỗi profile. Bấm **…** ở cuối hàng để mở **thư viện ~190 hành động** chia nhóm theo nhu cầu, có ô tìm kiếm (gõ không dấu được: `khoa may`, `wifi`, `ctrl+t`):
+
+  | Nhóm | Ví dụ |
+  | :--- | :--- |
+  | Cửa sổ | Task View, Snap trái/phải, Desktop ảo mới/kế, Kính lúp |
+  | Hệ thống | Khóa máy, Task Manager, Emoji, Clipboard, Chụp vùng, Quay màn hình, Gõ bằng giọng |
+  | Cài đặt Win | Wi-Fi, Bluetooth, Âm thanh, Màn hình, Ánh sáng đêm, Windows Update |
+  | Nhạc & âm | Phát/Dừng, Bài kế/trước, Tăng/giảm/tắt âm, Spotify |
+  | Trình duyệt | Mở lại tab, Ẩn danh, Tải xuống, Zoom, DevTools |
+  | Soạn thảo | Dán thuần, Chèn link, Chỉ số trên/dưới, Xóa định dạng |
+  | Lập trình | Palette, Terminal, Comment, Đổi tên biến, Dời dòng |
+  | File & thư mục | Thư mục mới, Copy đường dẫn, Downloads, AppData |
+  | Web · Học tập · Ứng dụng | Gmail, ChatGPT, Claude, Classroom, Desmos, Word, Excel… |
+
+- Hoặc tự gõ: bấm chip *Cánh* / *Loại* để đổi; loại *Chạy* gõ lệnh kèm tham số trong 1 ô (đường dẫn có dấu cách đặt trong `"…"`). URL thiếu `https://` được tự thêm; lỗi (vd tổ hợp phím sai) hiện ở chân cửa sổ và không lưu.
+- *Nhập… / Xuất…* ở chân trang để sao lưu hoặc chia sẻ profile.
+- Dùng được hoàn toàn bằng bàn phím: `Tab` / `Shift+Tab` di chuyển, `Space` / `Enter` bấm, `↑↓` chọn trong danh sách, `Ctrl+Tab` đổi tab, `Esc` thoát thư viện.
+
+Tổ hợp phím hỗ trợ: `Ctrl` `Shift` `Alt` `Win` + chữ/số, `F1`–`F24`, mũi tên, `Home` `End` `PgUp` `PgDn` `Del` `Ins` `Esc` `Tab` `Space` `Enter`, `Plus` `Minus` `Period` `Comma` `Slash` `` ` `` `[` `]`, `PrtSc`, phím media `PlayPause` `MediaNext` `MediaPrev` `VolUp` `VolDown` `VolMute`.
 
 Hoặc sửa thẳng trong `config.json`:
 
@@ -70,7 +90,6 @@ Hoặc sửa thẳng trong `config.json`:
 - `kind`: `keys` (vd `Ctrl+Shift+T`), `url`, `open` (file/thư mục), `run` (chạy ẩn console).
 - `{text}` = chữ đang bôi đen, `{file}` = file đang chọn trong Explorer. Giá trị được escape để luôn là **1 tham số**.
 - Nên dùng `-File script.ps1 "{text}"`, tránh `-Command "... {text}"`: với `-Command`, chữ bôi đen sẽ bị chạy như code PowerShell.
-- Menu khay → *Xuất / Nhập profiles…* để sao lưu hoặc chia sẻ.
 
 ## Kết hợp với Dynamic Island
 
@@ -88,8 +107,11 @@ Nếu đang chạy [Dynamic-Island-Windows](https://github.com/thanhlampro1012/D
 
 - Tải `PieWheel-Windows-<version>-x64.exe` ở mục **Releases**, chạy trực tiếp (không cần cài).
 - Menu khay → **Studio**:
-  - tab *Chung*: MSSV / Họ tên, mẫu tên, ngôn ngữ VI/EN, phím kích hoạt, khởi động cùng Windows;
+  - tab *Chung*: MSSV / Họ tên, mẫu tên, ngôn ngữ VI/EN, phím kích hoạt, khởi động cùng Windows, báo bản mới;
   - tab *Profiles*: profile và hành động riêng.
+- Lần đầu chạy, PieWheel hiện hướng dẫn ngắn và mở Studio.
+- **Báo bản mới:** tối đa 1 lần/ngày PieWheel đọc số phiên bản mới nhất trên GitHub Releases (không gửi thông tin cá nhân, không tự tải). Menu khay → *Kiểm tra bản mới…* để kiểm tra ngay; tắt trong Studio.
+- **Báo lỗi:** sự cố (crash) được ghi vào `%APPDATA%\PieWheel\piewheel.log` kèm vị trí lỗi; menu khay → *Nhật ký PieWheel* để mở và gửi kèm khi báo lỗi.
 - Cấu hình đầy đủ: `%APPDATA%\PieWheel\config.json` (menu khay → *Mở config.json*).
 
 ## Build từ source
@@ -100,7 +122,17 @@ cargo clippy --all-targets -- -D warnings
 cargo build --release
 ```
 
-File chạy: `target\release\piewheel.exe`. Các cờ dev: `--self-test`, `--preview-sub` (`--preview-sub=6h`), `--studio` (`--studio=profiles`), `--overlay=lens`.
+File chạy: `target\release\piewheel.exe`.
+
+Kiểm thử chạy thật (CI cũng chạy các bước này):
+
+```powershell
+Start-Process target\release\piewheel.exe -ArgumentList "--self-test" -Wait   # mở/đóng vòng tròn
+Start-Process target\release\piewheel.exe -ArgumentList "--soak" -Wait        # bắt rò rỉ GDI/USER sau 30 lần mở Studio
+powershell -File scripts\studio_e2e.ps1 -Shots                                 # E2E Studio trên config tạm
+```
+
+Cờ dev khác: `--preview-sub` (`--preview-sub=6h`), `--studio` (`--studio=profiles`), `--overlay=lens`, `--crash-test=panic|av` (kiểm tra ghi log sự cố).
 
 ## Giấy phép
 

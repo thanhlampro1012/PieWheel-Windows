@@ -1,11 +1,15 @@
 //! PieWheel Studio — cửa sổ cài đặt (GDI, theme GitHub Dark Dimmed).
 //! Tab *Chung*: MSSV / Họ tên / mẫu tên nộp bài, chế độ nộp, phím kích hoạt, ngôn ngữ,
-//! khởi động cùng Windows, gửi thông báo sang Dynamic Island.
-//! Tab *Profiles*: thêm / xóa / đặt mặc định profile, app tự kích hoạt, hành động riêng.
+//! khởi động cùng Windows, gửi thông báo sang Dynamic Island, kiểm tra bản mới.
+//! Tab *Profiles*: thêm / xóa / sắp xếp / đặt mặc định profile, app tự kích hoạt,
+//! hành động riêng (gõ tay hoặc chọn từ *thư viện* ~190 hành động chia theo nhóm),
+//! nhập / xuất `.json`.
+//! Dùng được hoàn toàn bằng bàn phím: Tab / Shift+Tab, Space / Enter, mũi tên, Ctrl+Tab.
 //! Chỉ tồn tại khi đang mở → không tốn RAM lúc rảnh.
 
 use crate::capture::Dib;
 use crate::config::{self, AppConfig};
+use crate::presets::{self, CATS, PRESETS};
 use crate::profiles::{self, CustomAction, Profile};
 use crate::submit::SubmitMode;
 use crate::theme::{self, Rgba};
@@ -18,23 +22,25 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateSolidBrush, DeleteObject, EndPaint, GetMonitorInfoW, InvalidateRect,
-    MonitorFromPoint, SetBkColor, SetTextColor, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
-    DT_RIGHT, DT_SINGLELINE, DT_VCENTER, HBRUSH, HDC, HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-    PAINTSTRUCT, SRCCOPY,
+    MonitorFromPoint, ScreenToClient, SetBkColor, SetTextColor, DT_CENTER, DT_END_ELLIPSIS,
+    DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, HBRUSH, HDC, HFONT, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SRCCOPY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
+    GetFocus, GetKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VIRTUAL_KEY,
+    VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_NEXT, VK_PRIOR, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
+    VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
-    GetWindowTextLengthW, GetWindowTextW, IsDialogMessageW, LoadCursorW, RegisterClassExW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, GetDlgCtrlID,
+    GetWindowTextLengthW, GetWindowTextW, IsChild, IsDialogMessageW, LoadCursorW, RegisterClassExW,
     SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow, HMENU, HTCAPTION, HTCLIENT,
     IDC_ARROW, MSG, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT,
-    WM_SETFONT, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_POPUP, WS_TABSTOP,
-    WS_VISIBLE,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCHITTEST, WM_PAINT, WM_SETFONT, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW,
+    WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 
 // Hằng số của EDIT control (nằm trong feature Win32_UI_Controls — khai báo tay cho gọn).
@@ -53,15 +59,23 @@ const ID_PNAME: usize = 201;
 const ID_PAPPS: usize = 202;
 /// Ô tên nút / giá trị của hàng `i` = `ID_RLABEL + i` / `ID_RVALUE + i`.
 const ID_RLABEL: usize = 210;
-const ID_RVALUE: usize = 220;
+const ID_RVALUE: usize = 230;
+const ID_SEARCH: usize = 301;
 /// Số hàng hành động sửa được mỗi profile (hàng thừa trong config vẫn giữ nguyên).
-const ROWS: usize = 6;
-/// Số profile hiện trong danh sách.
-const MAX_PROFILES: usize = 8;
+const ROWS: usize = 7;
+/// Số dòng profile nhìn thấy (cuộn chuột / mũi tên để xem thêm).
+const LIST_ROWS: usize = 8;
+/// Tối đa số profile.
+const MAX_PROFILES: usize = 30;
+/// Số dòng thấy được trong thư viện.
+const LIB_ROWS: usize = 10;
+
+// ID ô nhập không được trùng nhau (kiểm lúc biên dịch).
+const _: () = assert!(ID_RLABEL + ROWS <= ID_RVALUE && ID_RVALUE + ROWS <= ID_SEARCH);
 
 /// Kích thước khung (DIP).
 const W: f32 = 640.0;
-const H: f32 = 470.0;
+const H: f32 = 506.0;
 const PAD: f32 = 24.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -72,14 +86,18 @@ enum Tog {
     Fullscreen,
     Autostart,
     Island,
+    Updates,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
     General,
     Profiles,
+    /// Thư viện hành động cho hàng đang chọn.
+    Library,
 }
 
+/// Mục bấm được (chuột hoặc bàn phím). Chỉ số danh sách là chỉ số tuyệt đối.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Item {
     Toggle(Tog),
@@ -93,9 +111,26 @@ enum Item {
     ProfSel(usize),
     ProfAdd,
     ProfDel,
+    ProfUp,
+    ProfDown,
     ProfDefault,
     RowSlot(usize),
     RowKind(usize),
+    RowPick(usize),
+    Import,
+    Export,
+    /// 0 = tất cả, `j` = nhóm `CATS[j - 1]`.
+    LibCat(usize),
+    /// Chỉ số trong `lib_items`.
+    LibEntry(usize),
+    LibBack,
+}
+
+/// Điểm dừng khi bấm Tab: ô nhập thật hoặc mục tự vẽ.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Stop {
+    Edit(HWND),
+    It(Item),
 }
 
 fn kind_label(kind: &str, vi: bool) -> &'static str {
@@ -111,15 +146,49 @@ fn kind_label(kind: &str, vi: bool) -> &'static str {
 /// Gợi ý cách nhập giá trị theo loại (hiện ở chân trang khi ô giá trị đang được gõ).
 fn kind_hint(kind: &str, vi: bool) -> &'static str {
     match kind {
-        "keys" => tr(vi, "Vd: Ctrl+Shift+T, Alt+F4", "e.g. Ctrl+Shift+T, Alt+F4"),
+        "keys" => tr(vi, "Vd: Ctrl+Shift+T, Win+V", "e.g. Ctrl+Shift+T, Win+V"),
         "url" => tr(vi, "Vd: github.com", "e.g. github.com"),
-        "open" => tr(vi, "Đường dẫn file / thư mục", "File or folder path"),
+        "open" => tr(
+            vi,
+            "File / thư mục / shell:Downloads",
+            "File, folder, shell:…",
+        ),
         _ => tr(
             vi,
             "Lệnh + tham số, {text} {file}",
             "Command + args, {text} {file}",
         ),
     }
+}
+
+/// Gợi ý khi rê chuột / di chuyển bàn phím vào mục.
+fn item_hint(it: Item, vi: bool) -> Option<&'static str> {
+    Some(match it {
+        Item::RowPick(_) => tr(
+            vi,
+            "Chọn từ thư viện ~190 hành động",
+            "Pick from ~190 actions",
+        ),
+        Item::RowSlot(_) => tr(vi, "Bấm để đổi cánh hiện chip", "Click to change slot"),
+        Item::RowKind(_) => tr(vi, "Bấm để đổi loại hành động", "Click to change kind"),
+        Item::ProfUp | Item::ProfDown => tr(vi, "Đổi thứ tự profile", "Reorder profile"),
+        Item::ProfDefault => tr(vi, "Dùng khi app không khớp", "Used when no app matches"),
+        Item::Import => tr(
+            vi,
+            "Nhập profile từ file .json",
+            "Import profiles from .json",
+        ),
+        Item::Export => tr(vi, "Xuất ra .json để sao lưu", "Export to .json backup"),
+        Item::ProfSel(_) => tr(vi, "↑↓ để chọn profile", "↑↓ to pick a profile"),
+        Item::LibCat(_) => tr(vi, "↑↓ để đổi nhóm", "↑↓ to change group"),
+        Item::LibEntry(_) => tr(vi, "Enter để gắn vào hàng", "Enter to assign"),
+        Item::Toggle(Tog::Updates) => tr(
+            vi,
+            "Chỉ đọc số phiên bản, 1 lần/ngày",
+            "Version only, once a day",
+        ),
+        _ => return None,
+    })
 }
 
 /// Hàng mới / hàng trống: mặc định cánh 6h, loại URL.
@@ -172,6 +241,7 @@ fn tog_label(t: Tog, vi: bool) -> &'static str {
             "Thông báo qua Dynamic Island",
             "Notify via Dynamic Island",
         ),
+        Tog::Updates => tr(vi, "Báo khi có bản mới", "Notify about updates"),
     }
 }
 
@@ -197,9 +267,11 @@ struct Layout {
     // Thanh tab (nằm trên hàng tiêu đề).
     tabs: [RECT; 2],
     // Tab Profiles.
-    prof_rows: [RECT; MAX_PROFILES],
+    prof_rows: [RECT; LIST_ROWS],
     prof_add: RECT,
     prof_del: RECT,
+    prof_up: RECT,
+    prof_down: RECT,
     prof_default: RECT,
     pname_label: RECT,
     pname: RECT,
@@ -211,6 +283,15 @@ struct Layout {
     row_slot: [RECT; ROWS],
     row_kind: [RECT; ROWS],
     row_value: [RECT; ROWS],
+    row_pick: [RECT; ROWS],
+    import: RECT,
+    export: RECT,
+    // Thư viện.
+    search_label: RECT,
+    search: RECT,
+    lib_cats: [RECT; CATS.len() + 1],
+    lib_items: [RECT; LIB_ROWS],
+    lib_back: RECT,
 }
 
 fn layout(k: f32) -> Layout {
@@ -231,7 +312,10 @@ fn layout(k: f32) -> Layout {
         .enumerate()
         .map(|(i, t)| (*t, r(rx, 88.0 + i as f32 * 36.0, col, 34.0)))
         .collect();
-    for (i, t) in [Tog::Autostart, Tog::Island].iter().enumerate() {
+    for (i, t) in [Tog::Autostart, Tog::Island, Tog::Updates]
+        .iter()
+        .enumerate()
+    {
         toggles.push((*t, r(rx, 316.0 + i as f32 * 36.0, col, 34.0)));
     }
     let seg_w = 168.0;
@@ -244,9 +328,14 @@ fn layout(k: f32) -> Layout {
         (dx, 110.0),
         (dx + 116.0, 52.0),
         (dx + 174.0, 62.0),
-        (dx + 242.0, W - PAD - dx - 242.0),
+        (dx + 242.0, W - PAD - dx - 242.0 - 38.0),
+        (W - PAD - 32.0, 32.0),
     ];
     let cell = |c: usize, y: f32, h: f32| r(cols[c].0, y, cols[c].1, h);
+    let half = lw / 2.0 - 2.0;
+    // Thư viện: nhóm bên trái (rộng 132), danh sách bên phải.
+    let (cx, cw) = (dx, 132.0);
+    let (ix, iw) = (dx + cw + 8.0, W - PAD - dx - cw - 8.0);
     Layout {
         title: r(PAD, 18.0, W - PAD * 2.0 - 40.0, 30.0),
         close: r(W - 16.0 - 34.0, 14.0, 34.0, 34.0),
@@ -282,9 +371,11 @@ fn layout(k: f32) -> Layout {
         ),
         tabs: [r(196.0, 16.0, 104.0, 32.0), r(300.0, 16.0, 104.0, 32.0)],
         prof_rows: std::array::from_fn(|i| r(PAD, 62.0 + i as f32 * 32.0, lw, 30.0)),
-        prof_add: r(PAD, 322.0, lw / 2.0 - 2.0, 30.0),
-        prof_del: r(PAD + lw / 2.0 + 2.0, 322.0, lw / 2.0 - 2.0, 30.0),
-        prof_default: r(PAD, 358.0, lw, 30.0),
+        prof_add: r(PAD, 322.0, half, 30.0),
+        prof_del: r(PAD + lw / 2.0 + 2.0, 322.0, half, 30.0),
+        prof_up: r(PAD, 358.0, half, 30.0),
+        prof_down: r(PAD + lw / 2.0 + 2.0, 358.0, half, 30.0),
+        prof_default: r(PAD, 394.0, lw, 30.0),
         pname_label: r(dx, 62.0, 76.0, 34.0),
         pname: r(fx, 62.0, fw, 34.0),
         papps_label: r(dx, 102.0, 76.0, 34.0),
@@ -295,12 +386,22 @@ fn layout(k: f32) -> Layout {
         row_slot: std::array::from_fn(|i| cell(1, row_y(i), 30.0)),
         row_kind: std::array::from_fn(|i| cell(2, row_y(i), 30.0)),
         row_value: std::array::from_fn(|i| cell(3, row_y(i), 30.0)),
+        row_pick: std::array::from_fn(|i| cell(4, row_y(i), 30.0)),
+        import: r(PAD, footer, 72.0, 34.0),
+        export: r(PAD + 76.0, footer, 72.0, 34.0),
+        search_label: r(dx, 62.0, 50.0, 34.0),
+        search: r(dx + 54.0, 62.0, W - PAD - dx - 54.0, 34.0),
+        lib_cats: std::array::from_fn(|j| r(cx, 104.0 + j as f32 * 27.0, cw, 25.0)),
+        lib_items: std::array::from_fn(|i| r(ix, 104.0 + i as f32 * 30.0, iw, 28.0)),
+        lib_back: r(PAD, footer, 150.0, 34.0),
     }
 }
 
 impl Layout {
-    fn hit(&self, page: Page, x: i32, y: i32) -> Option<Item> {
+    /// `list_top` / `lib_top` = dòng đầu đang hiện của danh sách profile / thư viện.
+    fn hit(&self, page: Page, x: i32, y: i32, list_top: usize, lib_top: usize) -> Option<Item> {
         let c = |r: &RECT| gdi::contains(r, x, y);
+        let at = |rs: &[RECT]| rs.iter().position(&c);
         if c(&self.close) {
             return Some(Item::Close);
         }
@@ -316,41 +417,60 @@ impl Layout {
         if c(&self.cancel) {
             return Some(Item::Cancel);
         }
-        if c(&self.open_json) {
-            return Some(Item::OpenJson);
+        match page {
+            Page::Library => {
+                if c(&self.lib_back) {
+                    Some(Item::LibBack)
+                } else if let Some(j) = at(&self.lib_cats) {
+                    Some(Item::LibCat(j))
+                } else {
+                    at(&self.lib_items).map(|i| Item::LibEntry(lib_top + i))
+                }
+            }
+            Page::Profiles => {
+                if c(&self.import) {
+                    Some(Item::Import)
+                } else if c(&self.export) {
+                    Some(Item::Export)
+                } else if let Some(i) = at(&self.prof_rows) {
+                    Some(Item::ProfSel(list_top + i))
+                } else if c(&self.prof_add) {
+                    Some(Item::ProfAdd)
+                } else if c(&self.prof_del) {
+                    Some(Item::ProfDel)
+                } else if c(&self.prof_up) {
+                    Some(Item::ProfUp)
+                } else if c(&self.prof_down) {
+                    Some(Item::ProfDown)
+                } else if c(&self.prof_default) {
+                    Some(Item::ProfDefault)
+                } else if let Some(i) = at(&self.row_slot) {
+                    Some(Item::RowSlot(i))
+                } else if let Some(i) = at(&self.row_kind) {
+                    Some(Item::RowKind(i))
+                } else {
+                    at(&self.row_pick).map(Item::RowPick)
+                }
+            }
+            Page::General => {
+                if c(&self.open_json) {
+                    Some(Item::OpenJson)
+                } else if c(&self.modes[0]) {
+                    Some(Item::Mode(SubmitMode::Rename))
+                } else if c(&self.modes[1]) {
+                    Some(Item::Mode(SubmitMode::Copy))
+                } else if c(&self.langs[0]) {
+                    Some(Item::Lang(true))
+                } else if c(&self.langs[1]) {
+                    Some(Item::Lang(false))
+                } else {
+                    self.toggles
+                        .iter()
+                        .find(|(_, r)| c(r))
+                        .map(|(t, _)| Item::Toggle(*t))
+                }
+            }
         }
-        if page == Page::Profiles {
-            let at = |rs: &[RECT]| rs.iter().position(&c);
-            return if let Some(i) = at(&self.prof_rows) {
-                Some(Item::ProfSel(i))
-            } else if c(&self.prof_add) {
-                Some(Item::ProfAdd)
-            } else if c(&self.prof_del) {
-                Some(Item::ProfDel)
-            } else if c(&self.prof_default) {
-                Some(Item::ProfDefault)
-            } else if let Some(i) = at(&self.row_slot) {
-                Some(Item::RowSlot(i))
-            } else {
-                at(&self.row_kind).map(Item::RowKind)
-            };
-        }
-        if c(&self.modes[0]) {
-            return Some(Item::Mode(SubmitMode::Rename));
-        }
-        if c(&self.modes[1]) {
-            return Some(Item::Mode(SubmitMode::Copy));
-        }
-        if c(&self.langs[0]) {
-            return Some(Item::Lang(true));
-        }
-        if c(&self.langs[1]) {
-            return Some(Item::Lang(false));
-        }
-        self.toggles
-            .iter()
-            .find(|(_, r)| c(r))
-            .map(|(t, _)| Item::Toggle(*t))
     }
 }
 
@@ -368,9 +488,13 @@ struct Studio {
     edits: [HWND; 3],
     /// ID của ô nhập đang có focus (để vẽ viền accent).
     focused: Option<usize>,
+    /// Mục tự vẽ đang được chọn bằng bàn phím (vẽ viền focus).
+    kf: Option<Item>,
     hover: Option<Item>,
     tracking: bool,
     status: String,
+    /// `true` = thông báo thành công (màu accent), `false` = lỗi (màu đỏ).
+    status_ok: bool,
     /// Gợi ý (chữ mờ) ở chân trang khi không có lỗi.
     hint: &'static str,
     back: Option<Dib>,
@@ -382,10 +506,18 @@ struct Studio {
     sel: usize,
     active: usize,
     active_orig: usize,
+    list_top: usize,
     pname: HWND,
     papps: HWND,
     rlabel: [HWND; ROWS],
     rvalue: [HWND; ROWS],
+    // Thư viện.
+    search: HWND,
+    lib_row: usize,
+    lib_cat: usize,
+    lib_items: Vec<usize>,
+    lib_top: usize,
+    lib_hi: usize,
 }
 
 impl Drop for Studio {
@@ -415,12 +547,41 @@ fn studio_hwnd() -> Option<HWND> {
     with_studio(|s| s.hwnd)
 }
 
-/// Cho phím Tab / Enter / Esc hoạt động như hộp thoại. Gọi trong vòng lặp message chính.
+/// Kết quả xử lý phím.
+enum KeyAct {
+    Pass,
+    Done,
+    Click(Item),
+    Close,
+}
+
+/// Bàn phím cho Studio (gọi trong vòng lặp message chính, trước `IsDialogMessage`).
 pub fn pre_translate(msg: &MSG) -> bool {
-    match studio_hwnd() {
-        Some(h) => unsafe { IsDialogMessageW(h, msg).as_bool() },
-        None => false,
+    let Some(h) = studio_hwnd() else {
+        return false;
+    };
+    let ours = msg.hwnd == h || unsafe { IsChild(h, msg.hwnd) }.as_bool();
+    if !ours {
+        return false;
     }
+    if msg.message == WM_KEYDOWN {
+        let vk = VIRTUAL_KEY(msg.wParam.0 as u16);
+        let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
+        let (shift, ctrl) = (down(VK_SHIFT), down(VK_CONTROL));
+        match with_studio(|s| s.key(msg.hwnd, vk, shift, ctrl)).unwrap_or(KeyAct::Pass) {
+            KeyAct::Pass => {}
+            KeyAct::Done => return true,
+            KeyAct::Click(it) => {
+                click(it);
+                return true;
+            }
+            KeyAct::Close => {
+                close();
+                return true;
+            }
+        }
+    }
+    unsafe { IsDialogMessageW(h, msg).as_bool() }
 }
 
 fn edit_text(h: HWND) -> String {
@@ -429,6 +590,17 @@ fn edit_text(h: HWND) -> String {
         let mut buf = vec![0u16; n + 1];
         let got = GetWindowTextW(h, &mut buf).max(0) as usize;
         String::from_utf16_lossy(&buf[..got])
+    }
+}
+
+/// Dời `top` để `i` nằm trong `rows` dòng đang thấy.
+fn scroll_into_view(top: usize, i: usize, rows: usize) -> usize {
+    if i < top {
+        i
+    } else if i >= top + rows {
+        i + 1 - rows
+    } else {
+        top
     }
 }
 
@@ -441,6 +613,12 @@ impl Studio {
         (v * self.k).round() as i32
     }
 
+    fn invalidate(&self) {
+        unsafe {
+            let _ = InvalidateRect(self.hwnd, None, false);
+        }
+    }
+
     fn toggle_value(&self, t: Tog) -> bool {
         match t {
             Tog::Caps => self.cfg.trigger_caps_lock,
@@ -449,6 +627,7 @@ impl Studio {
             Tog::Fullscreen => self.cfg.fullscreen_guard,
             Tog::Autostart => self.autostart,
             Tog::Island => self.cfg.island_hud,
+            Tog::Updates => self.cfg.check_updates,
         }
     }
 
@@ -461,6 +640,7 @@ impl Studio {
             Tog::Fullscreen => self.cfg.fullscreen_guard = v,
             Tog::Autostart => self.autostart = v,
             Tog::Island => self.cfg.island_hud = v,
+            Tog::Updates => self.cfg.check_updates = v,
         }
     }
 
@@ -476,6 +656,24 @@ impl Studio {
             .get(self.sel)
             .and_then(|p| p.actions.get(row))
             .map_or("url", |a| a.kind.as_str())
+    }
+
+    /// Gợi ý chân trang cho ô nhập `id`.
+    fn edit_hint(&self, id: usize) -> &'static str {
+        let vi = self.vi();
+        if (ID_RVALUE..ID_RVALUE + ROWS).contains(&id) {
+            kind_hint(self.kind_at(id - ID_RVALUE), vi)
+        } else if (ID_RLABEL..ID_RLABEL + ROWS).contains(&id) {
+            tr(vi, "Tên chip, tối đa 14 ký tự", "Chip label, max 14 chars")
+        } else if id == ID_SEARCH {
+            tr(
+                vi,
+                "Gõ không dấu: khoa may, wifi…",
+                "e.g. lock, wifi, ctrl+t…",
+            )
+        } else {
+            ""
+        }
     }
 
     /// Đổ profile đang chọn vào các ô. Gọi khi đang mượn `STUDIO` → `EN_CHANGE` sinh ra
@@ -521,11 +719,18 @@ impl Studio {
         }
     }
 
+    fn reveal_sel(&mut self) {
+        self.list_top = scroll_into_view(self.list_top, self.sel, LIST_ROWS);
+        let max_top = self.prof.len().saturating_sub(LIST_ROWS);
+        self.list_top = self.list_top.min(max_top);
+    }
+
     fn select_profile(&mut self, i: usize) {
         if i < self.prof.len() && i != self.sel {
             self.read_profile();
             self.hint = "";
             self.sel = i;
+            self.reveal_sel();
             self.load_profile();
         }
     }
@@ -543,12 +748,9 @@ impl Studio {
         p.actions = vec![blank_action(); ROWS];
         self.prof.push(p);
         self.sel = self.prof.len() - 1;
+        self.reveal_sel();
         self.load_profile();
-        unsafe {
-            let _ = SetFocus(self.pname);
-            SendMessageW(self.pname, EM_SETSEL, WPARAM(0), LPARAM(-1));
-        }
-        self.focused = Some(ID_PNAME);
+        self.focus_edit(self.pname);
     }
 
     fn delete_profile(&mut self) {
@@ -565,27 +767,332 @@ impl Studio {
         }
         self.active = self.active.min(self.prof.len() - 1);
         self.sel = i.min(self.prof.len() - 1);
+        self.reveal_sel();
         self.load_profile();
+    }
+
+    /// Đổi chỗ profile đang chọn với profile kế bên (`up` = lên trên).
+    fn move_profile(&mut self, up: bool) {
+        let i = self.sel;
+        let j = if up {
+            match i.checked_sub(1) {
+                Some(j) => j,
+                None => return,
+            }
+        } else if i + 1 < self.prof.len() {
+            i + 1
+        } else {
+            return;
+        };
+        self.read_profile();
+        self.prof.swap(i, j);
+        if self.active == i {
+            self.active = j;
+        } else if self.active == j {
+            self.active = i;
+        }
+        self.sel = j;
+        self.reveal_sel();
     }
 
     fn show_page(&mut self, page: Page) {
         if self.page == page {
             return;
         }
+        if self.page == Page::Profiles {
+            self.read_profile();
+        }
         self.page = page;
         self.focused = None;
+        self.kf = None;
         self.hint = "";
-        let general = page == Page::General;
         let cmd = |on: bool| if on { SW_SHOW } else { SW_HIDE };
         unsafe {
             for e in self.edits {
-                let _ = ShowWindow(e, cmd(general));
+                let _ = ShowWindow(e, cmd(page == Page::General));
             }
             for e in self.prof_edits() {
-                let _ = ShowWindow(e, cmd(!general));
+                let _ = ShowWindow(e, cmd(page == Page::Profiles));
             }
+            let _ = ShowWindow(self.search, cmd(page == Page::Library));
             let _ = SetFocus(self.hwnd);
         }
+    }
+
+    // ── Thư viện ──
+
+    fn open_library(&mut self, row: usize) {
+        self.read_profile();
+        self.lib_row = row;
+        self.show_page(Page::Library);
+        unsafe {
+            let _ = SetWindowTextW(self.search, &HSTRING::from(""));
+        }
+        self.lib_cat = 0;
+        self.refilter();
+        self.focus_edit(self.search);
+        let vi = self.vi();
+        self.hint = if vi {
+            "Chọn hành động cho hàng đang sửa"
+        } else {
+            "Pick an action for the row"
+        };
+    }
+
+    fn refilter(&mut self) {
+        let q = edit_text(self.search);
+        let cat = self.lib_cat.checked_sub(1);
+        self.lib_items = presets::filter(cat, &q);
+        self.lib_top = 0;
+        self.lib_hi = 0;
+    }
+
+    fn lib_move(&mut self, delta: isize) {
+        if self.lib_items.is_empty() {
+            return;
+        }
+        let n = self.lib_items.len() as isize;
+        self.lib_hi = (self.lib_hi as isize + delta).clamp(0, n - 1) as usize;
+        self.lib_top = scroll_into_view(self.lib_top, self.lib_hi, LIB_ROWS);
+    }
+
+    /// Gắn mục thư viện thứ `i` (trong `lib_items`) vào hàng đang chọn, quay lại Profiles.
+    fn apply_preset(&mut self, i: usize) {
+        let Some(&pi) = self.lib_items.get(i) else {
+            return;
+        };
+        let vi = self.vi();
+        let row = self.lib_row;
+        if let Some(a) = self
+            .prof
+            .get_mut(self.sel)
+            .and_then(|p| p.actions.get_mut(row))
+        {
+            *a = PRESETS[pi].action(vi, &a.slot.clone());
+        }
+        self.show_page(Page::Profiles);
+        self.load_profile();
+        self.status = format!(
+            "{} {}: {}",
+            tr(vi, "Đã gắn hàng", "Assigned row"),
+            row + 1,
+            PRESETS[pi].label(vi)
+        );
+        self.status_ok = true;
+        self.focus_edit(self.rlabel[row]);
+    }
+
+    // ── Bàn phím ──
+
+    fn focus_edit(&mut self, h: HWND) {
+        unsafe {
+            let _ = SetFocus(h);
+            SendMessageW(h, EM_SETSEL, WPARAM(0), LPARAM(-1));
+            let id = GetDlgCtrlID(h) as usize;
+            // EN_SETFOCUS phát sinh lúc đang mượn STUDIO bị bỏ qua → tự cập nhật.
+            self.focused = Some(id);
+            self.hint = self.edit_hint(id);
+        }
+        self.kf = None;
+    }
+
+    fn focus_item(&mut self, it: Item) {
+        unsafe {
+            let _ = SetFocus(self.hwnd);
+        }
+        self.focused = None;
+        self.kf = Some(it);
+        if let Item::ProfSel(i) = it {
+            self.list_top = scroll_into_view(self.list_top, i, LIST_ROWS);
+        }
+        if let Item::LibEntry(i) = it {
+            self.lib_top = scroll_into_view(self.lib_top, i, LIB_ROWS);
+        }
+    }
+
+    /// Thứ tự Tab của trang hiện tại.
+    fn stops(&self) -> Vec<Stop> {
+        use Item::*;
+        let mut v = vec![Stop::It(Tab(Page::General)), Stop::It(Tab(Page::Profiles))];
+        match self.page {
+            Page::General => {
+                v.extend(self.edits.iter().map(|e| Stop::Edit(*e)));
+                v.push(Stop::It(Mode(SubmitMode::Rename)));
+                v.push(Stop::It(Mode(SubmitMode::Copy)));
+                for t in [Tog::Caps, Tog::AltRight, Tog::AltQ, Tog::Fullscreen] {
+                    v.push(Stop::It(Toggle(t)));
+                }
+                v.push(Stop::It(Lang(true)));
+                v.push(Stop::It(Lang(false)));
+                for t in [Tog::Autostart, Tog::Island, Tog::Updates] {
+                    v.push(Stop::It(Toggle(t)));
+                }
+                v.push(Stop::It(OpenJson));
+            }
+            Page::Profiles => {
+                v.push(Stop::It(ProfSel(self.sel)));
+                for it in [ProfAdd, ProfDel, ProfUp, ProfDown, ProfDefault] {
+                    v.push(Stop::It(it));
+                }
+                v.push(Stop::Edit(self.pname));
+                v.push(Stop::Edit(self.papps));
+                for i in 0..ROWS {
+                    v.push(Stop::Edit(self.rlabel[i]));
+                    v.push(Stop::It(RowSlot(i)));
+                    v.push(Stop::It(RowKind(i)));
+                    v.push(Stop::Edit(self.rvalue[i]));
+                    v.push(Stop::It(RowPick(i)));
+                }
+                v.push(Stop::It(Import));
+                v.push(Stop::It(Export));
+            }
+            Page::Library => {
+                v.push(Stop::Edit(self.search));
+                v.push(Stop::It(LibCat(self.lib_cat)));
+                if !self.lib_items.is_empty() {
+                    v.push(Stop::It(LibEntry(self.lib_hi)));
+                }
+                v.push(Stop::It(LibBack));
+            }
+        }
+        v.push(Stop::It(Cancel));
+        v.push(Stop::It(Save));
+        v
+    }
+
+    /// Điểm dừng hiện tại (ô nhập đang focus, hoặc mục tự vẽ đang chọn).
+    fn current_stop(&self, stops: &[Stop]) -> Option<usize> {
+        let f = unsafe { GetFocus() };
+        stops.iter().position(|s| match s {
+            Stop::Edit(h) => *h == f,
+            // Mục danh sách: chỉ số có thể đã đổi → so theo loại.
+            Stop::It(it) => {
+                f == self.hwnd
+                    && self.kf.is_some_and(|k| {
+                        k == *it
+                            || matches!(
+                                (k, it),
+                                (Item::ProfSel(_), Item::ProfSel(_))
+                                    | (Item::LibCat(_), Item::LibCat(_))
+                                    | (Item::LibEntry(_), Item::LibEntry(_))
+                            )
+                    })
+            }
+        })
+    }
+
+    fn key(&mut self, from: HWND, vk: VIRTUAL_KEY, shift: bool, ctrl: bool) -> KeyAct {
+        // Ctrl+Tab: đổi tab Chung ↔ Profiles.
+        if vk == VK_TAB && ctrl {
+            let next = if self.page == Page::General {
+                Page::Profiles
+            } else {
+                Page::General
+            };
+            self.show_page(next);
+            self.invalidate();
+            return KeyAct::Done;
+        }
+        if vk == VK_TAB {
+            let stops = self.stops();
+            let n = stops.len();
+            let next = match self.current_stop(&stops) {
+                Some(i) if shift => (i + n - 1) % n,
+                Some(i) => (i + 1) % n,
+                None if shift => n - 1,
+                None => 0,
+            };
+            match stops[next] {
+                Stop::Edit(h) => self.focus_edit(h),
+                Stop::It(it) => self.focus_item(it),
+            }
+            self.invalidate();
+            return KeyAct::Done;
+        }
+        if vk == VK_ESCAPE {
+            if self.page == Page::Library {
+                self.show_page(Page::Profiles);
+                self.invalidate();
+                return KeyAct::Done;
+            }
+            return KeyAct::Close;
+        }
+        // Ô tìm kiếm: ↑↓ / PgUp PgDn chọn, Enter gắn.
+        if self.page == Page::Library && from == self.search {
+            let d = match vk {
+                VK_DOWN => 1,
+                VK_UP => -1,
+                VK_NEXT => LIB_ROWS as isize,
+                VK_PRIOR => -(LIB_ROWS as isize),
+                VK_RETURN => {
+                    self.apply_preset(self.lib_hi);
+                    self.invalidate();
+                    return KeyAct::Done;
+                }
+                _ => return KeyAct::Pass,
+            };
+            self.lib_move(d);
+            self.invalidate();
+            return KeyAct::Done;
+        }
+        // Các phím còn lại chỉ áp dụng khi focus ở mục tự vẽ.
+        if from != self.hwnd {
+            return KeyAct::Pass;
+        }
+        let Some(it) = self.kf else {
+            return KeyAct::Pass;
+        };
+        let step: isize = match vk {
+            VK_DOWN => 1,
+            VK_UP => -1,
+            VK_NEXT => LIB_ROWS as isize,
+            VK_PRIOR => -(LIB_ROWS as isize),
+            VK_SPACE | VK_RETURN => return KeyAct::Click(it),
+            _ => return KeyAct::Pass,
+        };
+        match it {
+            Item::ProfSel(_) => {
+                let i = (self.sel as isize + step).clamp(0, self.prof.len() as isize - 1);
+                self.select_profile(i as usize);
+                self.kf = Some(Item::ProfSel(self.sel));
+            }
+            Item::LibCat(_) => {
+                let j = (self.lib_cat as isize + step.signum()).clamp(0, CATS.len() as isize);
+                self.lib_cat = j as usize;
+                self.refilter();
+                self.kf = Some(Item::LibCat(self.lib_cat));
+            }
+            Item::LibEntry(_) => {
+                self.lib_move(step);
+                self.kf = Some(Item::LibEntry(self.lib_hi));
+            }
+            _ => return KeyAct::Pass,
+        }
+        self.invalidate();
+        KeyAct::Done
+    }
+
+    /// Lăn chuột: danh sách profile / thư viện cuộn, cột nhóm đổi nhóm.
+    fn wheel(&mut self, x: i32, y: i32, delta: i16) {
+        let step: isize = if delta > 0 { -1 } else { 1 };
+        let inside = |rs: &[RECT]| rs.iter().any(|r| gdi::contains(r, x, y));
+        match self.page {
+            Page::Profiles if inside(&self.lay.prof_rows) => {
+                let max = self.prof.len().saturating_sub(LIST_ROWS) as isize;
+                self.list_top = (self.list_top as isize + step * 2).clamp(0, max) as usize;
+            }
+            Page::Library if inside(&self.lay.lib_items) => {
+                let max = self.lib_items.len().saturating_sub(LIB_ROWS) as isize;
+                self.lib_top = (self.lib_top as isize + step * 3).clamp(0, max) as usize;
+            }
+            Page::Library if inside(&self.lay.lib_cats) => {
+                self.lib_cat =
+                    (self.lib_cat as isize + step).clamp(0, CATS.len() as isize) as usize;
+                self.refilter();
+            }
+            _ => return,
+        }
+        self.invalidate();
     }
 
     fn read_edits(&mut self) {
@@ -611,6 +1118,8 @@ impl Studio {
             .to_string(),
         }
     }
+
+    // ── Vẽ ──
 
     fn segment(
         &self,
@@ -695,6 +1204,74 @@ impl Studio {
         );
     }
 
+    /// Link chữ ở chân trang (Mở config.json / Nhập / Xuất / Quay lại).
+    fn link(&self, dc: HDC, r: RECT, label: &str, it: Item) {
+        let fg = if self.hover == Some(it) {
+            theme::accent()
+        } else {
+            theme::FG_MUTED
+        };
+        gdi::text(
+            dc,
+            label,
+            r,
+            self.font_small,
+            fg,
+            DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS | DT_LEFT,
+        );
+    }
+
+    /// Khung của mục (để vẽ viền focus bàn phím).
+    fn item_rect(&self, it: Item) -> Option<RECT> {
+        let l = &self.lay;
+        Some(match it {
+            Item::Toggle(t) => l.toggles.iter().find(|(x, _)| *x == t)?.1,
+            Item::Mode(SubmitMode::Rename) => l.modes[0],
+            Item::Mode(SubmitMode::Copy) => l.modes[1],
+            Item::Lang(v) => l.langs[(!v) as usize],
+            Item::Save => l.save,
+            Item::Cancel => l.cancel,
+            Item::OpenJson => l.open_json,
+            Item::Close => l.close,
+            Item::Tab(Page::General) => l.tabs[0],
+            Item::Tab(_) => l.tabs[1],
+            Item::ProfSel(i) => *l.prof_rows.get(i.checked_sub(self.list_top)?)?,
+            Item::ProfAdd => l.prof_add,
+            Item::ProfDel => l.prof_del,
+            Item::ProfUp => l.prof_up,
+            Item::ProfDown => l.prof_down,
+            Item::ProfDefault => l.prof_default,
+            Item::RowSlot(i) => l.row_slot[i],
+            Item::RowKind(i) => l.row_kind[i],
+            Item::RowPick(i) => l.row_pick[i],
+            Item::Import => l.import,
+            Item::Export => l.export,
+            Item::LibCat(j) => l.lib_cats[j],
+            Item::LibEntry(i) => *l.lib_items.get(i.checked_sub(self.lib_top)?)?,
+            Item::LibBack => l.lib_back,
+        })
+    }
+
+    /// Thanh cuộn mảnh bên phải danh sách (`total` mục, thấy `rows` mục từ `top`).
+    fn scrollbar(&self, dc: HDC, first: RECT, last: RECT, total: usize, rows: usize, top: usize) {
+        if total <= rows {
+            return;
+        }
+        let (t, b) = (first.top, last.bottom);
+        let x = first.right + self.px(3.0);
+        let h = b - t;
+        let th = (h * rows as i32 / total as i32).max(self.px(16.0));
+        let ty = t + (h - th) * top as i32 / (total - rows) as i32;
+        gdi::round_rect(
+            dc,
+            gdi::rect(x, ty, x + self.px(3.0), ty + th),
+            self.px(3.0),
+            Some(theme::FG_MUTED),
+            theme::FG_MUTED,
+            1,
+        );
+    }
+
     fn paint(&self, dc: HDC, client: RECT) {
         let vi = self.vi();
         let l = &self.lay;
@@ -750,7 +1327,7 @@ impl Studio {
             dc,
             &l.tabs,
             [tr(vi, "Chung", "General"), "Profiles"],
-            (self.page == Page::Profiles) as usize,
+            (self.page != Page::General) as usize,
             [
                 self.hover == Some(Item::Tab(Page::General)),
                 self.hover == Some(Item::Tab(Page::Profiles)),
@@ -758,28 +1335,46 @@ impl Studio {
         );
         match self.page {
             Page::General => self.paint_general(dc),
-            Page::Profiles => self.paint_profiles(dc),
+            Page::Profiles => {
+                self.paint_profile_list(dc);
+                self.paint_profiles(dc);
+            }
+            Page::Library => {
+                self.paint_profile_list(dc);
+                self.paint_library(dc);
+            }
         }
 
         // Chân trang.
         gdi::fill(dc, l.separator, theme::BORDER);
-        let json_fg = if self.hover == Some(Item::OpenJson) {
-            theme::accent()
+        match self.page {
+            Page::General => self.link(
+                dc,
+                l.open_json,
+                tr(vi, "Mở config.json…", "Open config.json…"),
+                Item::OpenJson,
+            ),
+            Page::Profiles => {
+                self.link(dc, l.import, tr(vi, "Nhập…", "Import…"), Item::Import);
+                self.link(dc, l.export, tr(vi, "Xuất…", "Export…"), Item::Export);
+            }
+            Page::Library => self.link(
+                dc,
+                l.lib_back,
+                tr(vi, "← Quay lại (Esc)", "← Back (Esc)"),
+                Item::LibBack,
+            ),
+        }
+        let hover_hint = self.hover.or(self.kf).and_then(|it| item_hint(it, vi));
+        let (msg, fg) = if !self.status.is_empty() {
+            let c = if self.status_ok {
+                theme::accent()
+            } else {
+                theme::DANGER
+            };
+            (self.status.as_str(), c)
         } else {
-            theme::FG_MUTED
-        };
-        gdi::text(
-            dc,
-            tr(vi, "Mở config.json…", "Open config.json…"),
-            l.open_json,
-            self.font_small,
-            json_fg,
-            flags | DT_LEFT,
-        );
-        let (msg, fg) = if self.status.is_empty() {
-            (self.hint, theme::FG_MUTED)
-        } else {
-            (self.status.as_str(), theme::DANGER)
+            (hover_hint.unwrap_or(self.hint), theme::FG_MUTED)
         };
         gdi::text(dc, msg, l.status, self.font_small, fg, flags);
         self.button(
@@ -796,6 +1391,20 @@ impl Studio {
             true,
             self.hover == Some(Item::Save),
         );
+
+        // Viền focus bàn phím (chỉ khi Studio đang giữ focus, không phải ô nhập).
+        if let Some(r) = self.kf.and_then(|it| self.item_rect(it)) {
+            if unsafe { GetFocus() } == self.hwnd {
+                gdi::round_rect(
+                    dc,
+                    gdi::inflate(r, self.px(2.0)),
+                    self.px(10.0),
+                    None,
+                    theme::accent(),
+                    self.px(2.0).max(2),
+                );
+            }
+        }
     }
 
     fn paint_general(&self, dc: HDC) {
@@ -821,12 +1430,7 @@ impl Studio {
                 theme::FG,
                 flags,
             );
-            let border = if self.focused == Some(ID_EDIT[i]) {
-                theme::accent()
-            } else {
-                theme::BORDER
-            };
-            gdi::round_rect(dc, l.fields[i], self.px(8.0), Some(theme::CARD), border, 1);
+            self.field(dc, l.fields[i], ID_EDIT[i]);
         }
         gdi::text(
             dc,
@@ -944,7 +1548,7 @@ impl Studio {
         gdi::round_rect(dc, r, self.px(8.0), Some(theme::CARD), border, 1);
     }
 
-    /// Chip bấm để đổi giá trị (cánh / loại).
+    /// Chip bấm để đổi giá trị (cánh / loại / chọn thư viện).
     fn chip(&self, dc: HDC, r: RECT, label: &str, hot: bool) {
         let fill = if hot { theme::BORDER } else { theme::CARD };
         gdi::round_rect(dc, r, self.px(8.0), Some(fill), theme::BORDER, 1);
@@ -958,64 +1562,92 @@ impl Studio {
         );
     }
 
-    fn paint_profiles(&self, dc: HDC) {
+    /// Cột trái: danh sách profile (★ = mặc định khi app không khớp profile nào) + nút.
+    fn paint_profile_list(&self, dc: HDC) {
         let vi = self.vi();
         let l = &self.lay;
         let flags = DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS;
-        let pad = |mut r: RECT, d: f32| {
-            r.left += self.px(d);
-            r.right -= self.px(d);
-            r
-        };
-
-        // Danh sách profile (★ = mặc định khi app không khớp profile nào).
-        for (i, p) in self.prof.iter().take(MAX_PROFILES).enumerate() {
-            let r = l.prof_rows[i];
+        let editing = self.page == Page::Profiles;
+        for (row, r) in l.prof_rows.iter().enumerate() {
+            let i = self.list_top + row;
+            let Some(p) = self.prof.get(i) else {
+                break;
+            };
             if i == self.sel {
                 gdi::round_rect(
                     dc,
-                    r,
+                    *r,
                     self.px(8.0),
                     Some(theme::accent().mix(theme::BG, 0.35)),
                     theme::accent(),
                     1,
                 );
-            } else if self.hover == Some(Item::ProfSel(i)) {
-                gdi::round_rect(dc, r, self.px(8.0), Some(theme::CARD), theme::CARD, 1);
+            } else if editing && self.hover == Some(Item::ProfSel(i)) {
+                gdi::round_rect(dc, *r, self.px(8.0), Some(theme::CARD), theme::CARD, 1);
             }
             let name = if p.name.trim().is_empty() {
                 tr(vi, "(chưa đặt tên)", "(no name)")
             } else {
                 p.name.trim()
             };
-            let mut tr_ = pad(r, 10.0);
+            let mut t = *r;
+            t.left += self.px(10.0);
+            t.right -= self.px(10.0);
             if i == self.active {
                 gdi::text(
                     dc,
                     "★",
-                    tr_,
+                    t,
                     self.font_small,
                     theme::accent(),
                     flags | DT_RIGHT,
                 );
-                tr_.right -= self.px(18.0);
+                t.right -= self.px(18.0);
             }
-            gdi::text(dc, name, tr_, self.font_small, theme::FG, flags);
+            let fg = if editing || i == self.sel {
+                theme::FG
+            } else {
+                theme::FG_MUTED
+            };
+            gdi::text(dc, name, t, self.font_small, fg, flags);
         }
+        self.scrollbar(
+            dc,
+            l.prof_rows[0],
+            l.prof_rows[LIST_ROWS - 1],
+            self.prof.len(),
+            LIST_ROWS,
+            self.list_top,
+        );
         let n = self.prof.len();
+        let hot = |it: Item| editing && self.hover == Some(it);
         self.button_ex(
             dc,
             l.prof_add,
             tr(vi, "+ Thêm", "+ Add"),
-            self.hover == Some(Item::ProfAdd),
-            n < MAX_PROFILES,
+            hot(Item::ProfAdd),
+            editing && n < MAX_PROFILES,
         );
         self.button_ex(
             dc,
             l.prof_del,
             tr(vi, "Xóa", "Delete"),
-            self.hover == Some(Item::ProfDel),
-            n > 1,
+            hot(Item::ProfDel),
+            editing && n > 1,
+        );
+        self.button_ex(
+            dc,
+            l.prof_up,
+            "▲",
+            hot(Item::ProfUp),
+            editing && self.sel > 0,
+        );
+        self.button_ex(
+            dc,
+            l.prof_down,
+            "▼",
+            hot(Item::ProfDown),
+            editing && self.sel + 1 < n,
         );
         let is_default = self.sel == self.active;
         self.button_ex(
@@ -1026,11 +1658,15 @@ impl Studio {
             } else {
                 tr(vi, "Đặt làm mặc định", "Set as default")
             },
-            self.hover == Some(Item::ProfDefault),
-            !is_default,
+            hot(Item::ProfDefault),
+            editing && !is_default,
         );
+    }
 
-        // Chi tiết profile đang chọn.
+    fn paint_profiles(&self, dc: HDC) {
+        let vi = self.vi();
+        let l = &self.lay;
+        let flags = DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS;
         gdi::text(
             dc,
             tr(vi, "Tên", "Name"),
@@ -1078,40 +1714,142 @@ impl Studio {
                 flags | f,
             );
         }
-        if let Some(p) = self.prof.get(self.sel) {
-            if p.actions.len() > ROWS {
-                let more = format!(
-                    "+{} {}",
-                    p.actions.len() - ROWS,
-                    tr(vi, "hàng trong config.json", "more in config.json")
-                );
-                gdi::text(
-                    dc,
-                    &more,
-                    l.row_head[3],
-                    self.font_small,
-                    theme::FG_MUTED,
-                    flags | DT_RIGHT,
-                );
-            }
-            for i in 0..ROWS {
-                let a = &p.actions[i];
-                self.field(dc, l.row_label[i], ID_RLABEL + i);
-                self.chip(
-                    dc,
-                    l.row_slot[i],
-                    &a.slot,
-                    self.hover == Some(Item::RowSlot(i)),
-                );
-                self.chip(
-                    dc,
-                    l.row_kind[i],
-                    kind_label(&a.kind, vi),
-                    self.hover == Some(Item::RowKind(i)),
-                );
-                self.field(dc, l.row_value[i], ID_RVALUE + i);
-            }
+        let Some(p) = self.prof.get(self.sel) else {
+            return;
+        };
+        if p.actions.len() > ROWS {
+            let more = format!(
+                "+{} {}",
+                p.actions.len() - ROWS,
+                tr(vi, "hàng trong config", "more in config")
+            );
+            gdi::text(
+                dc,
+                &more,
+                l.row_head[3],
+                self.font_small,
+                theme::FG_MUTED,
+                flags | DT_RIGHT,
+            );
         }
+        for i in 0..ROWS {
+            let a = &p.actions[i];
+            self.field(dc, l.row_label[i], ID_RLABEL + i);
+            self.chip(
+                dc,
+                l.row_slot[i],
+                &a.slot,
+                self.hover == Some(Item::RowSlot(i)),
+            );
+            self.chip(
+                dc,
+                l.row_kind[i],
+                kind_label(&a.kind, vi),
+                self.hover == Some(Item::RowKind(i)),
+            );
+            self.field(dc, l.row_value[i], ID_RVALUE + i);
+            self.chip(dc, l.row_pick[i], "…", self.hover == Some(Item::RowPick(i)));
+        }
+    }
+
+    fn paint_library(&self, dc: HDC) {
+        let vi = self.vi();
+        let l = &self.lay;
+        let flags = DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS;
+        gdi::text(
+            dc,
+            tr(vi, "Tìm", "Find"),
+            l.search_label,
+            self.font_small,
+            theme::FG,
+            flags,
+        );
+        self.field(dc, l.search, ID_SEARCH);
+        // Nhóm.
+        for (j, r) in l.lib_cats.iter().enumerate() {
+            let name = match j {
+                0 => tr(vi, "Tất cả", "All"),
+                _ => {
+                    let (v, e) = CATS[j - 1];
+                    tr(vi, v, e)
+                }
+            };
+            if j == self.lib_cat {
+                gdi::round_rect(
+                    dc,
+                    *r,
+                    self.px(7.0),
+                    Some(theme::accent().mix(theme::BG, 0.35)),
+                    theme::accent(),
+                    1,
+                );
+            } else if self.hover == Some(Item::LibCat(j)) {
+                gdi::round_rect(dc, *r, self.px(7.0), Some(theme::CARD), theme::CARD, 1);
+            }
+            let mut t = *r;
+            t.left += self.px(10.0);
+            gdi::text(dc, name, t, self.font_small, theme::FG, flags);
+        }
+        // Mục.
+        if self.lib_items.is_empty() {
+            gdi::text(
+                dc,
+                tr(
+                    vi,
+                    "Không tìm thấy — thử từ khác",
+                    "No match — try another word",
+                ),
+                l.lib_items[0],
+                self.font_small,
+                theme::FG_MUTED,
+                flags | DT_CENTER,
+            );
+        }
+        for (row, r) in l.lib_items.iter().enumerate() {
+            let i = self.lib_top + row;
+            let Some(&pi) = self.lib_items.get(i) else {
+                break;
+            };
+            let pr = &PRESETS[pi];
+            if i == self.lib_hi {
+                gdi::round_rect(
+                    dc,
+                    *r,
+                    self.px(7.0),
+                    Some(theme::accent().mix(theme::BG, 0.35)),
+                    theme::accent(),
+                    1,
+                );
+            } else if self.hover == Some(Item::LibEntry(i)) {
+                gdi::round_rect(dc, *r, self.px(7.0), Some(theme::CARD), theme::CARD, 1);
+            }
+            let mut t = *r;
+            t.left += self.px(10.0);
+            t.right -= self.px(10.0);
+            let split = t.left + (t.right - t.left) * 45 / 100;
+            let mut left = t;
+            left.right = split;
+            gdi::text(dc, pr.label(vi), left, self.font_small, theme::FG, flags);
+            let mut right = t;
+            right.left = split + self.px(6.0);
+            let detail = format!("{} · {}", kind_label(pr.kind, vi), pr.detail());
+            gdi::text(
+                dc,
+                &detail,
+                right,
+                self.font_small,
+                theme::FG_MUTED,
+                flags | DT_RIGHT,
+            );
+        }
+        self.scrollbar(
+            dc,
+            l.lib_items[0],
+            l.lib_items[LIB_ROWS - 1],
+            self.lib_items.len(),
+            LIB_ROWS,
+            self.lib_top,
+        );
     }
 
     /// Ghi cấu hình + registry. Lỗi → hiện ở chân trang, không đóng cửa sổ.
@@ -1129,6 +1867,7 @@ impl Studio {
         cur.submit_template = self.cfg.submit_template.clone();
         cur.submit_mode = self.cfg.submit_mode;
         cur.island_hud = self.cfg.island_hud;
+        cur.check_updates = self.cfg.check_updates;
         if !cur.trigger_caps_lock && !cur.trigger_alt_right_click && !cur.trigger_alt_q {
             self.status = tr(
                 self.vi(),
@@ -1139,7 +1878,9 @@ impl Studio {
             return false;
         }
         // Profiles: chỉ ghi khi có thay đổi (không đè lựa chọn profile vừa cuộn ở vòng tròn).
-        self.read_profile();
+        if self.page == Page::Profiles {
+            self.read_profile();
+        }
         if let Err((i, e)) = profiles::validate(&self.prof, self.vi()) {
             self.show_page(Page::Profiles);
             self.select_profile(i);
@@ -1164,6 +1905,23 @@ impl Studio {
         crate::reload_config();
         true
     }
+
+    /// Thay danh sách đang sửa bằng profile nhập từ file (chưa ghi — bấm Lưu mới áp dụng).
+    fn imported(&mut self, list: Vec<Profile>) {
+        let n = list.len();
+        self.prof = padded(&list[..n.min(MAX_PROFILES)]);
+        self.sel = 0;
+        self.active = 0;
+        self.list_top = 0;
+        self.load_profile();
+        let vi = self.vi();
+        self.status = format!(
+            "{} {n} profile — {}",
+            tr(vi, "Đã nhập", "Imported"),
+            tr(vi, "bấm Lưu để áp dụng", "press Save to apply")
+        );
+        self.status_ok = true;
+    }
 }
 
 fn close() {
@@ -1175,22 +1933,38 @@ fn close() {
     }
 }
 
+/// Việc cần làm sau khi trả `STUDIO` (hộp thoại file chạy vòng lặp message riêng →
+/// không được giữ borrow, nếu không Studio không vẽ lại được trong lúc hộp thoại mở).
+enum After {
+    None,
+    Close,
+    OpenJson,
+    Import,
+    Export(Vec<Profile>),
+}
+
 fn click(item: Item) {
-    let mut done = false;
-    let mut open_json = false;
+    let mut after = After::None;
     with_studio(|s| {
         s.status.clear();
+        s.status_ok = false;
         match item {
             Item::Toggle(t) => s.flip(t),
             Item::Mode(m) => s.cfg.submit_mode = m,
             Item::Lang(vi) => s.cfg.language = if vi { "vi" } else { "en" }.into(),
-            Item::Save => done = s.save(),
-            Item::Cancel | Item::Close => done = true,
-            Item::OpenJson => open_json = true,
+            Item::Save => {
+                if s.save() {
+                    after = After::Close;
+                }
+            }
+            Item::Cancel | Item::Close => after = After::Close,
+            Item::OpenJson => after = After::OpenJson,
             Item::Tab(p) => s.show_page(p),
             Item::ProfSel(i) => s.select_profile(i),
             Item::ProfAdd => s.add_profile(),
             Item::ProfDel => s.delete_profile(),
+            Item::ProfUp => s.move_profile(true),
+            Item::ProfDown => s.move_profile(false),
             Item::ProfDefault => s.active = s.sel,
             Item::RowSlot(i) => {
                 if let Some(a) = s.prof.get_mut(s.sel).and_then(|p| p.actions.get_mut(i)) {
@@ -1203,16 +1977,63 @@ fn click(item: Item) {
                 }
                 s.hint = kind_hint(s.kind_at(i), s.vi());
             }
+            Item::RowPick(i) => s.open_library(i),
+            Item::Import => after = After::Import,
+            Item::Export => {
+                s.read_profile();
+                after = After::Export(profiles::clean(&s.prof));
+            }
+            Item::LibCat(j) => {
+                s.lib_cat = j;
+                s.refilter();
+            }
+            Item::LibEntry(i) => s.apply_preset(i),
+            Item::LibBack => s.show_page(Page::Profiles),
         }
-        unsafe {
-            let _ = InvalidateRect(s.hwnd, None, false);
-        }
+        s.invalidate();
     });
-    if open_json {
-        crate::tray::open_config();
-    }
-    if done {
-        close();
+    let Some((owner, vi)) = with_studio(|s| (s.hwnd, s.vi())) else {
+        return;
+    };
+    match after {
+        After::None => {}
+        After::Close => close(),
+        After::OpenJson => crate::tray::open_config(),
+        After::Import => {
+            let title = tr(vi, "Nhập profiles", "Import profiles");
+            if let Some(path) = crate::tray::file_dialog(owner, false, title) {
+                let r = profiles::import(&path);
+                with_studio(|s| {
+                    match r {
+                        Ok(list) => s.imported(list),
+                        Err(e) => s.status = e,
+                    }
+                    s.invalidate();
+                });
+            }
+        }
+        After::Export(list) => {
+            let title = tr(vi, "Xuất profiles", "Export profiles");
+            if let Some(path) = crate::tray::file_dialog(owner, true, title) {
+                let r = profiles::export(&path, &list);
+                with_studio(|s| {
+                    match r {
+                        Ok(()) => {
+                            s.status = format!(
+                                "{} {}",
+                                tr(vi, "Đã xuất", "Exported"),
+                                path.file_name()
+                                    .map(|n| n.to_string_lossy())
+                                    .unwrap_or_default()
+                            );
+                            s.status_ok = true;
+                        }
+                        Err(e) => s.status = e,
+                    }
+                    s.invalidate();
+                });
+            }
+        }
     }
 }
 
@@ -1290,10 +2111,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     };
                     s.tracking = TrackMouseEvent(&mut t).is_ok();
                 }
-                let h = s.lay.hit(s.page, x, y);
+                let h = s.lay.hit(s.page, x, y, s.list_top, s.lib_top);
                 if h != s.hover {
                     s.hover = h;
-                    let _ = InvalidateRect(hwnd, None, false);
+                    s.invalidate();
                 }
             });
             return LRESULT(0);
@@ -1302,14 +2123,28 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             with_studio(|s| {
                 s.tracking = false;
                 if s.hover.take().is_some() {
-                    let _ = InvalidateRect(hwnd, None, false);
+                    s.invalidate();
                 }
             });
             return LRESULT(0);
         }
+        WM_MOUSEWHEEL => {
+            // Toạ độ trong lParam là toạ độ màn hình.
+            let (sx, sy) = lparam_xy(lparam);
+            let mut p = POINT { x: sx, y: sy };
+            let _ = ScreenToClient(hwnd, &mut p);
+            let delta = ((wparam.0 >> 16) & 0xffff) as u16 as i16;
+            with_studio(|s| s.wheel(p.x, p.y, delta));
+            return LRESULT(0);
+        }
         WM_LBUTTONUP => {
             let (x, y) = lparam_xy(lparam);
-            if let Some(item) = with_studio(|s| s.lay.hit(s.page, x, y)).flatten() {
+            let item = with_studio(|s| {
+                s.kf = None;
+                s.lay.hit(s.page, x, y, s.list_top, s.lib_top)
+            })
+            .flatten();
+            if let Some(item) = item {
                 click(item);
             }
             return LRESULT(0);
@@ -1329,23 +2164,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let row_label = (ID_RLABEL..ID_RLABEL + ROWS).contains(&id);
                     let row_value = (ID_RVALUE..ID_RVALUE + ROWS).contains(&id);
                     let profile = id == ID_PNAME || id == ID_PAPPS || row_label || row_value;
-                    if general || profile {
+                    if general || profile || id == ID_SEARCH {
                         with_studio(|s| {
-                            let vi = s.vi();
                             match code {
                                 EN_SETFOCUS => {
                                     s.focused = Some(id);
-                                    s.hint = if row_value {
-                                        kind_hint(s.kind_at(id - ID_RVALUE), vi)
-                                    } else if row_label {
-                                        tr(
-                                            vi,
-                                            "Tên chip, tối đa 14 ký tự",
-                                            "Chip label, max 14 chars",
-                                        )
-                                    } else {
-                                        ""
-                                    };
+                                    s.kf = None;
+                                    s.hint = s.edit_hint(id);
                                 }
                                 EN_KILLFOCUS => {
                                     if s.focused == Some(id) {
@@ -1353,6 +2178,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                     }
                                 }
                                 EN_CHANGE if general => s.read_edits(),
+                                EN_CHANGE if id == ID_SEARCH => s.refilter(),
                                 // Tên profile đổi → cập nhật danh sách bên trái ngay.
                                 EN_CHANGE if id == ID_PNAME => {
                                     let name = edit_text(s.pname);
@@ -1362,7 +2188,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                 }
                                 _ => return,
                             }
-                            let _ = InvalidateRect(hwnd, None, false);
+                            s.invalidate();
                         });
                     }
                 }
@@ -1383,6 +2209,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 /// Mở Studio giữa màn hình đang có con trỏ (đã mở thì đưa lên trước). Gọi trên thread chính.
 pub fn open() {
     open_page(false);
+}
+
+/// Đóng Studio (không lưu) — dùng cho kiểm thử rò rỉ tài nguyên.
+pub fn close_now() {
+    close();
 }
 
 /// `profiles_page` = mở thẳng tab Profiles (lần đầu mở; đã mở thì chỉ đưa lên trước).
@@ -1540,6 +2371,7 @@ pub fn open_page(profiles_page: bool) {
             rlabel[i] = make(lay.row_label[i], ID_RLABEL + i, "", 14, !general);
             rvalue[i] = make(lay.row_value[i], ID_RVALUE + i, "", 260, !general);
         }
+        let search = make(lay.search, ID_SEARCH, "", 40, false);
         let prof = padded(&cfg.profiles);
         let active = cfg.active_profile.min(prof.len() - 1);
 
@@ -1558,9 +2390,11 @@ pub fn open_page(profiles_page: bool) {
                 edit_brush: CreateSolidBrush(gdi::colorref(theme::CARD)),
                 edits,
                 focused: None,
+                kf: None,
                 hover: None,
                 tracking: false,
                 status: String::new(),
+                status_ok: false,
                 hint: "",
                 back: None,
                 closing: false,
@@ -1574,13 +2408,23 @@ pub fn open_page(profiles_page: bool) {
                 sel: active,
                 active,
                 active_orig: active,
+                list_top: 0,
                 pname,
                 papps,
                 rlabel,
                 rvalue,
+                search,
+                lib_row: 0,
+                lib_cat: 0,
+                lib_items: Vec::new(),
+                lib_top: 0,
+                lib_hi: 0,
             })
         });
-        with_studio(|s| s.load_profile());
+        with_studio(|s| {
+            s.reveal_sel();
+            s.load_profile();
+        });
         let _ = ShowWindow(hwnd, SW_SHOW);
         hook::send_mask_key();
         let _ = SetForegroundWindow(hwnd);
@@ -1594,6 +2438,10 @@ pub fn open_page(profiles_page: bool) {
 mod tests {
     use super::*;
 
+    fn center(r: RECT) -> (i32, i32) {
+        ((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+    }
+
     #[test]
     fn layout_fits_and_hits() {
         for k in [1.0f32, 1.25, 1.5, 2.0] {
@@ -1606,18 +2454,18 @@ mod tests {
             // Khối bên trái (chế độ nộp) không chồng lên chân trang.
             assert!(l.modes[0].bottom < l.separator.top);
             assert!(l.toggles.last().unwrap().1.bottom < l.separator.top);
-            let c = |r: RECT| ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
-            let (x, y) = c(l.save);
-            assert_eq!(l.hit(Page::General, x, y), Some(Item::Save));
-            let (x, y) = c(l.toggles[0].1);
-            assert_eq!(l.hit(Page::General, x, y), Some(Item::Toggle(Tog::Caps)));
-            let (x, y) = c(l.langs[1]);
-            assert_eq!(l.hit(Page::General, x, y), Some(Item::Lang(false)));
-            let (x, y) = c(l.modes[1]);
-            assert_eq!(
-                l.hit(Page::General, x, y),
-                Some(Item::Mode(SubmitMode::Copy))
-            );
+            let g = Page::General;
+            let hit = |x, y| l.hit(g, x, y, 0, 0);
+            let (x, y) = center(l.save);
+            assert_eq!(hit(x, y), Some(Item::Save));
+            let (x, y) = center(l.toggles[0].1);
+            assert_eq!(hit(x, y), Some(Item::Toggle(Tog::Caps)));
+            let (x, y) = center(l.toggles.last().unwrap().1);
+            assert_eq!(hit(x, y), Some(Item::Toggle(Tog::Updates)));
+            let (x, y) = center(l.langs[1]);
+            assert_eq!(hit(x, y), Some(Item::Lang(false)));
+            let (x, y) = center(l.modes[1]);
+            assert_eq!(hit(x, y), Some(Item::Mode(SubmitMode::Copy)));
         }
     }
 
@@ -1632,6 +2480,8 @@ mod tests {
                 .chain([
                     &l.prof_add,
                     &l.prof_del,
+                    &l.prof_up,
+                    &l.prof_down,
                     &l.prof_default,
                     &l.pname,
                     &l.papps,
@@ -1639,38 +2489,68 @@ mod tests {
                 .chain(l.row_label.iter())
                 .chain(l.row_slot.iter())
                 .chain(l.row_kind.iter())
-                .chain(l.row_value.iter());
+                .chain(l.row_value.iter())
+                .chain(l.row_pick.iter())
+                .chain(l.lib_cats.iter())
+                .chain(l.lib_items.iter())
+                .chain([&l.search]);
             for r in all {
                 assert!(r.left >= 0 && r.right <= w && r.top >= 0, "{r:?}");
                 assert!(r.bottom < l.separator.top, "{r:?}");
             }
-            // Danh sách và cột chi tiết không chồng nhau; các cột trong 1 hàng không chồng nhau.
+            // Các cột không chồng nhau.
             assert!(l.prof_rows[0].right < l.pname_label.left);
             assert!(l.row_label[0].right < l.row_slot[0].left);
             assert!(l.row_slot[0].right < l.row_kind[0].left);
             assert!(l.row_kind[0].right < l.row_value[0].left);
-            assert!(l.row_label[ROWS - 1].bottom < l.separator.top);
+            assert!(l.row_value[0].right < l.row_pick[0].left);
+            assert!(l.lib_cats[0].right < l.lib_items[0].left);
+            assert!(l.prof_default.top > l.prof_up.bottom);
+            // Link chân trang không đè vùng thông báo.
+            assert!(l.export.right < l.status.left);
             // Tab nằm sau chữ tiêu đề, trước số phiên bản / nút đóng.
             assert!(l.tabs[1].right < l.close.left - (60.0 * k) as i32);
-            let c = |r: RECT| ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
             let p = Page::Profiles;
-            let (x, y) = c(l.tabs[1]);
-            assert_eq!(l.hit(Page::General, x, y), Some(Item::Tab(Page::Profiles)));
-            let (x, y) = c(l.prof_rows[2]);
-            assert_eq!(l.hit(p, x, y), Some(Item::ProfSel(2)));
-            let (x, y) = c(l.row_kind[3]);
-            assert_eq!(l.hit(p, x, y), Some(Item::RowKind(3)));
-            let (x, y) = c(l.row_slot[5]);
-            assert_eq!(l.hit(p, x, y), Some(Item::RowSlot(5)));
-            let (x, y) = c(l.prof_default);
-            assert_eq!(l.hit(p, x, y), Some(Item::ProfDefault));
-            // Ô nhập không bắt click (EDIT con tự nhận) → không trả về mục nào.
-            let (x, y) = c(l.row_value[0]);
-            assert_eq!(l.hit(p, x, y), None);
-            // Công tắc của tab Chung không còn bấm được khi đang ở tab Profiles.
-            let (x, y) = c(l.toggles[0].1);
-            assert_ne!(l.hit(p, x, y), Some(Item::Toggle(Tog::Caps)));
+            let (x, y) = center(l.tabs[1]);
+            assert_eq!(
+                l.hit(Page::General, x, y, 0, 0),
+                Some(Item::Tab(Page::Profiles))
+            );
+            // Danh sách đã cuộn 5 dòng → dòng thấy thứ 2 là profile số 7.
+            let (x, y) = center(l.prof_rows[2]);
+            assert_eq!(l.hit(p, x, y, 5, 0), Some(Item::ProfSel(7)));
+            let (x, y) = center(l.row_kind[3]);
+            assert_eq!(l.hit(p, x, y, 0, 0), Some(Item::RowKind(3)));
+            let (x, y) = center(l.row_pick[ROWS - 1]);
+            assert_eq!(l.hit(p, x, y, 0, 0), Some(Item::RowPick(ROWS - 1)));
+            let (x, y) = center(l.prof_down);
+            assert_eq!(l.hit(p, x, y, 0, 0), Some(Item::ProfDown));
+            let (x, y) = center(l.export);
+            assert_eq!(l.hit(p, x, y, 0, 0), Some(Item::Export));
+            // Ô nhập không bắt click (EDIT con tự nhận).
+            let (x, y) = center(l.row_value[0]);
+            assert_eq!(l.hit(p, x, y, 0, 0), None);
+            // Công tắc của tab Chung không bấm được ở tab Profiles.
+            let (x, y) = center(l.toggles[0].1);
+            assert_ne!(l.hit(p, x, y, 0, 0), Some(Item::Toggle(Tog::Caps)));
+            // Thư viện.
+            let lib = Page::Library;
+            let (x, y) = center(l.lib_items[1]);
+            assert_eq!(l.hit(lib, x, y, 0, 20), Some(Item::LibEntry(21)));
+            let (x, y) = center(l.lib_cats[CATS.len()]);
+            assert_eq!(l.hit(lib, x, y, 0, 0), Some(Item::LibCat(CATS.len())));
+            let (x, y) = center(l.lib_back);
+            assert_eq!(l.hit(lib, x, y, 0, 0), Some(Item::LibBack));
         }
+    }
+
+    #[test]
+    fn scroll_keeps_item_visible() {
+        assert_eq!(scroll_into_view(0, 3, 8), 0);
+        assert_eq!(scroll_into_view(0, 8, 8), 1);
+        assert_eq!(scroll_into_view(5, 2, 8), 2);
+        assert_eq!(scroll_into_view(5, 12, 8), 5);
+        assert_eq!(scroll_into_view(5, 13, 8), 6);
     }
 
     #[test]
@@ -1688,8 +2568,10 @@ mod tests {
     }
 
     #[test]
-    fn needs_one_trigger() {
+    fn hints_and_labels() {
         assert!(tog_label(Tog::Island, true).contains("Island"));
         assert_eq!(tr(false, "a", "b"), "b");
+        assert!(item_hint(Item::RowPick(0), true).is_some());
+        assert!(item_hint(Item::Save, true).is_none());
     }
 }
