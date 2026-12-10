@@ -1317,6 +1317,7 @@ fn show_history_menu(vi: bool) {
             x,
             y: sys::main_height() - y,
         };
+        let prev = sys::frontmost();
         let app: Id = send(cls("NSApplication"), "sharedApplication");
         let _: () = send1(app, "activateIgnoringOtherApps:", YES);
         let _: Bool = send3(
@@ -1327,6 +1328,17 @@ fn show_history_menu(vi: bool) {
             NIL,
         );
         let _: () = send(menu, "release");
+        // Trả focus về app đang dùng trước đó.
+        if let Some(p) = prev {
+            let ra: Id = send1(
+                cls("NSRunningApplication"),
+                "runningApplicationWithProcessIdentifier:",
+                p.pid,
+            );
+            if !ra.is_null() {
+                let _: Bool = send1(ra, "activateWithOptions:", 0usize);
+            }
+        }
     });
 }
 
