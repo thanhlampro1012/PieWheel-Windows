@@ -110,19 +110,21 @@ pub fn activate_running() {
 }
 
 /// Đóng PieWheel đang chạy (mọi phiên bản đều thoát khi nhận `WM_CLOSE`) rồi chờ nó thoát.
+/// Gửi lại mỗi 250 ms: bản kia có thể vừa khởi động, chưa kịp tạo cửa sổ.
 fn close_running(wait_ms: u32) -> bool {
-    unsafe {
-        if let Ok(h) = FindWindowW(w!("PieWheelOverlay"), w!("PieWheel")) {
-            let _ = PostMessageW(h, WM_CLOSE, WPARAM(0), LPARAM(0));
+    let step = 250;
+    for _ in 0..=(wait_ms / step) {
+        unsafe {
+            if let Ok(h) = FindWindowW(w!("PieWheelOverlay"), w!("PieWheel")) {
+                let _ = PostMessageW(h, WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
         }
-    }
-    match acquire_instance(wait_ms) {
-        Some(m) => {
+        if let Some(m) = acquire_instance(step) {
             release_instance(m);
-            true
+            return true;
         }
-        None => false,
     }
+    false
 }
 
 fn reg_key(path: &str) -> Result<HKEY, String> {

@@ -37,10 +37,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, GetDlgCtrlID,
     GetWindowTextLengthW, GetWindowTextW, IsChild, IsDialogMessageW, LoadCursorW, RegisterClassExW,
     SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow, HMENU, HTCAPTION, HTCLIENT,
-    IDC_ARROW, MSG, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCHITTEST, WM_PAINT, WM_SETFONT, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW,
-    WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+    ICON_BIG, ICON_SMALL, IDC_ARROW, MSG, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_SETFONT, WM_SETICON, WNDCLASSEXW, WS_CHILD,
+    WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 
 // Hằng số của EDIT control (nằm trong feature Win32_UI_Controls — khai báo tay cho gọn).
@@ -2257,15 +2257,19 @@ pub fn open_page(profiles_page: bool) {
     let font_bold = gdi::font(px(12.0), true);
     let font_title = gdi::font(px(19.0), true);
     let fonts = [font, font_small, font_bold, font_title];
-    // Studio mở nhiều lần → chỉ tạo icon 1 lần (RegisterClassExW lần sau sẽ bỏ qua).
-    fn studio_icon() -> windows::Win32::UI::WindowsAndMessaging::HICON {
-        static ICON: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
-        let h = *ICON.get_or_init(|| {
-            crate::appicon::create(32, crate::theme::accent_rgb())
-                .map(|i| i.0 as isize)
-                .unwrap_or(0)
+    // Studio mở nhiều lần → chỉ tạo icon 1 lần. `big` = icon taskbar / Alt+Tab, nhỏ = góc cửa sổ.
+    fn studio_icon(big: bool) -> windows::Win32::UI::WindowsAndMessaging::HICON {
+        use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXICON, SM_CXSMICON};
+        static ICONS: std::sync::OnceLock<[isize; 2]> = std::sync::OnceLock::new();
+        let icons = ICONS.get_or_init(|| {
+            [SM_CXSMICON, SM_CXICON].map(|m| {
+                let size = unsafe { GetSystemMetrics(m) }.clamp(16, 256) as u32;
+                crate::appicon::create(size, crate::theme::accent_rgb())
+                    .map(|i| i.0 as isize)
+                    .unwrap_or(0)
+            })
         });
-        windows::Win32::UI::WindowsAndMessaging::HICON(h as *mut _)
+        windows::Win32::UI::WindowsAndMessaging::HICON(icons[big as usize] as *mut _)
     }
     let free_fonts = || unsafe {
         for f in fonts {
@@ -2284,7 +2288,8 @@ pub fn open_page(profiles_page: bool) {
             lpfnWndProc: Some(wndproc),
             hInstance: hinst.into(),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            hIcon: studio_icon(),
+            hIcon: studio_icon(true),
+            hIconSm: studio_icon(false),
             lpszClassName: class,
             ..Default::default()
         };
@@ -2306,6 +2311,16 @@ pub fn open_page(profiles_page: bool) {
             free_fonts();
             return;
         };
+        // Đặt icon trực tiếp cho cửa sổ: taskbar đọc WM_GETICON trước icon của class.
+        for (kind, big) in [(ICON_BIG, true), (ICON_SMALL, false)] {
+            let icon = studio_icon(big);
+            SendMessageW(
+                hwnd,
+                WM_SETICON,
+                WPARAM(kind as usize),
+                LPARAM(icon.0 as isize),
+            );
+        }
         let corner = DWMWCP_ROUND;
         let _ = DwmSetWindowAttribute(
             hwnd,

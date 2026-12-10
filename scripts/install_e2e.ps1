@@ -21,12 +21,16 @@ $runBackup = (Get-ItemProperty $RunKey -Name PieWheel -ErrorAction SilentlyConti
 
 $fails = @()
 function Check($ok, $what) { if (-not $ok) { $script:fails += $what; Write-Host "FAIL: $what" } else { Write-Host "ok: $what" } }
+function MainWnd { [W]::FindWindow("PieWheelOverlay", "PieWheel") }
 function CloseRunning {
-    $h = [W]::FindWindow("PieWheelOverlay", "PieWheel")
-    if ($h -ne [IntPtr]::Zero) { [W]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
-    for ($i = 0; $i -lt 50 -and [W]::FindWindow("PieWheelOverlay", "PieWheel") -ne [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 200 }
-    # Cho tien trinh thoat han (nha mutex), khong chi cua so.
-    Get-Process -Name piewheel -ErrorAction SilentlyContinue | ForEach-Object { $_.WaitForExit(10000) | Out-Null }
+    # Gui WM_CLOSE lap lai: ban vua khoi dong co the chua tao cua so.
+    for ($i = 0; $i -lt 75; $i++) {
+        if (@(Get-Process -Name piewheel -ErrorAction SilentlyContinue).Count -eq 0) { return }
+        $h = MainWnd
+        if ($h -ne [IntPtr]::Zero) { [W]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
+        Start-Sleep -Milliseconds 200
+    }
+    Write-Host "WARN: PieWheel chua thoat sau 15 giay"
 }
 function RunningFrom($path) {
     @(Get-Process -Name piewheel -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $path }).Count -gt 0
@@ -49,7 +53,7 @@ $lnk = "$Dir\roaming\Microsoft\Windows\Start Menu\Programs\PieWheel.lnk"
 function Install {
     $p = Start-Process $src -ArgumentList "--install" -PassThru; $null = $p.Handle; $p.WaitForExit()
     Check ($p.ExitCode -eq 0) "--install thoat 0 (exit $($p.ExitCode))"
-    Check (WaitFor { RunningFrom $inst } 15) "Ban da cai dang chay tu thu muc cai"
+    Check (WaitFor { (RunningFrom $inst) -and ((MainWnd) -ne [IntPtr]::Zero) } 20) "Ban da cai dang chay tu thu muc cai"
 }
 
 try {
