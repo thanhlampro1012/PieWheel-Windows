@@ -51,6 +51,8 @@ struct App {
     timer: *mut c_void,
     open: bool,
     closing: bool,
+    /// Thả phím quá nhanh khi chưa hất → giữ vòng tròn mở, click để chọn.
+    sticky: bool,
     /// Tâm vòng tròn (Quartz).
     center: (f64, f64),
     target: Option<sys::Target>,
@@ -301,6 +303,15 @@ extern "C" fn view_is_flipped(_this: Id, _s: Sel) -> Bool {
     YES
 }
 
+extern "C" fn view_accepts_first_mouse(_this: Id, _s: Sel, _e: Id) -> Bool {
+    YES
+}
+
+/// Chế độ chạm nhanh: click trên vòng tròn = chọn cánh / chip / hủy ở tâm.
+extern "C" fn view_mouse_down(_this: Id, _s: Sel, _e: Id) {
+    finish_wheel(true);
+}
+
 extern "C" fn menu_action(_this: Id, _s: Sel, sender: Id) {
     let tag: isize = unsafe { send(sender, "tag") };
     on_menu(tag);
@@ -331,6 +342,10 @@ extern "C" fn on_tick(_t: *mut c_void, _info: *mut c_void) {
         if !a.open {
             return;
         }
+        if a.sticky && a.opened_at.elapsed() > Duration::from_secs(8) {
+            hide(a);
+            return;
+        }
         a.step();
         unsafe {
             let _: () = send1(a.view, "setNeedsDisplay:", YES);
@@ -358,6 +373,12 @@ fn create_panel() -> (Id, Id) {
                     "v@:{CGRect={CGPoint=dd}{CGSize=dd}}",
                 ),
                 ("isFlipped", view_is_flipped as *const c_void, "c@:"),
+                (
+                    "acceptsFirstMouse:",
+                    view_accepts_first_mouse as *const c_void,
+                    "c@:@",
+                ),
+                ("mouseDown:", view_mouse_down as *const c_void, "v@:@"),
             ],
         );
         let rect = CGRect::new(0.0, 0.0, WINDOW_DIP as f64, WINDOW_DIP as f64);
@@ -458,7 +479,9 @@ fn show_at(a: &mut App, center: (f64, f64)) {
 fn hide(a: &mut App) {
     a.open = false;
     a.closing = false;
+    a.sticky = false;
     unsafe {
+        let _: () = send1(a.panel, "setIgnoresMouseEvents:", YES);
         let _: () = send1(a.panel, "orderOut:", NIL);
     }
     stop_timer(a);
@@ -467,6 +490,10 @@ fn hide(a: &mut App) {
 fn open_wheel() {
     with_app(|a| {
         if a.open {
+            // Bấm lại phím khi đang ở chế độ chạm nhanh → đóng.
+            if a.sticky {
+                hide(a);
+            }
             return;
         }
         a.target = sys::frontmost();
@@ -500,11 +527,26 @@ fn open_wheel() {
 }
 
 fn release_wheel() {
+    finish_wheel(false);
+}
+
+/// Thả phím (`click = false`) hoặc click ở chế độ chạm nhanh (`click = true`) → chạy / hủy.
+fn finish_wheel(click: bool) {
     let picked = with_app(|a| {
-        if !a.open {
+        if !a.open || (a.sticky && !click) {
             return None;
         }
         a.step();
+        if !click
+            && a.tracker.current.is_none()
+            && a.opened_at.elapsed() < Duration::from_millis(300)
+        {
+            a.sticky = true;
+            unsafe {
+                let _: () = send1(a.panel, "setIgnoresMouseEvents:", NO);
+            }
+            return None;
+        }
         let act = match (a.tracker.sub_slot, a.tracker.sub_current) {
             (Some(_), Some(i)) => a.chips.get(i).map(|c| c.action),
             _ => a.tracker.current.map(|s| a.petal(s).2),
@@ -1650,6 +1692,7 @@ pub fn run() {
             timer: std::ptr::null_mut(),
             open: false,
             closing: false,
+            sticky: false,
             center: (0.0, 0.0),
             target: None,
             kind: AppKind::Other,
