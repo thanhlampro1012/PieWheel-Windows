@@ -2,7 +2,9 @@
 
 mod app;
 mod draw;
+mod e2e;
 mod ffi;
+mod settings;
 mod sys;
 
 pub fn main() {

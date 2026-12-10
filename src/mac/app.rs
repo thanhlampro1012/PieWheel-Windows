@@ -28,6 +28,7 @@ const TAG_AX: isize = 2;
 const TAG_AUTOSTART: isize = 3;
 const TAG_CONFIG: isize = 4;
 const TAG_FOLDER: isize = 5;
+const TAG_SETTINGS: isize = 12;
 const TAG_HISTORY: isize = 6;
 const TAG_SCREEN: isize = 7;
 const TAG_UPDATE: isize = 8;
@@ -40,6 +41,7 @@ const TAG_ACCENT: isize = 60;
 const TAG_ACCENT_AUTO: isize = 69;
 const TAG_TEXTMODE: isize = 70;
 const TAG_HIST_ITEM: isize = 1000;
+const TAG_LOG_ITEM: isize = 2000;
 
 struct App {
     cfg: config::AppConfig,
@@ -592,13 +594,14 @@ fn need_ax(vi: bool) -> bool {
     false
 }
 
-fn window_action(act: MacAction, pid: i32, vi: bool) {
+/// Thao tác cửa sổ đang focus của `pid`; trả về khung đích đã đặt.
+pub(super) fn window_action(act: MacAction, pid: i32, vi: bool) -> Option<layout::Rect> {
     if !need_ax(vi) {
-        return;
+        return None;
     }
     if act == MacAction::Minimize {
         sys::minimize(pid);
-        return;
+        return None;
     }
     let Some(frame) = sys::window_frame(pid) else {
         sys::notify(
@@ -609,23 +612,22 @@ fn window_action(act: MacAction, pid: i32, vi: bool) {
                 "No focused window."
             },
         );
-        return;
+        return None;
     };
     let screens = sys::work_areas();
-    let Some(work) = macplan::screen_of(&frame, &screens) else {
-        return;
-    };
+    let work = macplan::screen_of(&frame, &screens)?;
     let r = match act {
         MacAction::Maximize => work,
         MacAction::Snap(side) => layout::next_snap(side, &frame, &work, &screens),
         MacAction::Place(p) => layout::place(&work, p),
-        MacAction::NextDisplay => match macplan::next_screen(&work, &screens) {
-            Some(to) => macplan::move_to_screen(&frame, &work, &to),
-            None => return,
-        },
-        _ => return,
+        MacAction::NextDisplay => {
+            let to = macplan::next_screen(&work, &screens)?;
+            macplan::move_to_screen(&frame, &work, &to)
+        }
+        _ => return None,
     };
     sys::set_window_frame(pid, r);
+    Some(r)
 }
 
 fn push_history(s: &str) {
@@ -689,47 +691,60 @@ fn text_action(mode: TextMode, vi: bool) {
     if !need_ax(vi) {
         return;
     }
-    std::thread::spawn(move || {
-        let cmd = macplan::FLAG_COMMAND;
-        let src = if mode == TextMode::PlainPaste {
-            sys::clipboard_text()
-        } else {
-            sys::post_keys(0x08, cmd); // ⌘C
-            std::thread::sleep(Duration::from_millis(250));
-            sys::clipboard_text()
-        };
-        if src.is_empty() {
-            sys::notify(
-                "PieWheel",
-                if vi {
-                    "Chưa có chữ (hãy bôi đen chữ trước)."
-                } else {
-                    "No text selected."
-                },
-            );
-            return;
+    std::thread::spawn(move || text_job(mode, vi));
+}
+
+/// Phần chạy thật của Text Tools (đồng bộ; E2E gọi trực tiếp). Trả về chữ đã dán.
+pub(super) fn text_job(mode: TextMode, vi: bool) -> Option<String> {
+    let cmd = macplan::FLAG_COMMAND;
+    let src = if mode == TextMode::PlainPaste {
+        sys::clipboard_text()
+    } else {
+        // Xoá clipboard trước để biết chắc ⌘C có copy được chữ đang chọn hay không.
+        sys::set_clipboard_text("");
+        sys::post_keys(0x08, cmd); // ⌘C
+        let mut got = String::new();
+        for _ in 0..12 {
+            std::thread::sleep(Duration::from_millis(50));
+            got = sys::clipboard_text();
+            if !got.is_empty() {
+                break;
+            }
         }
-        let out = match mode {
-            TextMode::PlainPaste => Some(src),
-            TextMode::ToggleCase => Some(textops::toggle_case(&src)),
-            TextMode::RemoveAccents => Some(textops::remove_accents(&src)),
-            TextMode::FormatJson => textops::format_json(&src),
-        };
-        let Some(out) = out else {
-            sys::notify(
-                "PieWheel",
-                if vi {
-                    "Chữ đang chọn không phải JSON hợp lệ."
-                } else {
-                    "Not valid JSON."
-                },
-            );
-            return;
-        };
-        sys::set_clipboard_text(&out);
-        std::thread::sleep(Duration::from_millis(60));
-        sys::post_keys(0x09, cmd); // ⌘V
-    });
+        got
+    };
+    if src.is_empty() {
+        sys::notify(
+            "PieWheel",
+            if vi {
+                "Chưa có chữ (hãy bôi đen chữ trước)."
+            } else {
+                "No text selected."
+            },
+        );
+        return None;
+    }
+    let out = match mode {
+        TextMode::PlainPaste => Some(src),
+        TextMode::ToggleCase => Some(textops::toggle_case(&src)),
+        TextMode::RemoveAccents => Some(textops::remove_accents(&src)),
+        TextMode::FormatJson => textops::format_json(&src),
+    };
+    let Some(out) = out else {
+        sys::notify(
+            "PieWheel",
+            if vi {
+                "Chữ đang chọn không phải JSON hợp lệ."
+            } else {
+                "Not valid JSON."
+            },
+        );
+        return None;
+    };
+    sys::set_clipboard_text(&out);
+    std::thread::sleep(Duration::from_millis(60));
+    sys::post_keys(0x09, cmd); // ⌘V
+    Some(out)
 }
 
 fn browser_link(bundle: String, md: bool, vi: bool) {
@@ -816,6 +831,72 @@ fn finder(terminal: bool, vi: bool) {
     });
 }
 
+/// Finder → đổi tên file đang chọn theo mẫu nộp bài, copy đường dẫn để dán vào hộp thoại Upload.
+fn finder_submit(cfg: config::AppConfig) {
+    std::thread::spawn(move || {
+        let vi = cfg.is_vi();
+        let title = if vi { "Nộp bài" } else { "Submit" };
+        let paths = match sys::finder_selection() {
+            Some(p) if !p.is_empty() => p,
+            Some(_) => {
+                sys::notify(
+                    title,
+                    if vi {
+                        "Hãy chọn file bài làm trong Finder trước."
+                    } else {
+                        "Select your file in Finder first."
+                    },
+                );
+                return;
+            }
+            None => {
+                sys::notify(
+                    title,
+                    if vi {
+                        "Finder chưa cho phép điều khiển (System Settings → Automation)."
+                    } else {
+                        "Finder automation not allowed."
+                    },
+                );
+                return;
+            }
+        };
+        match crate::submit_pro::submit_all(
+            &cfg,
+            &paths,
+            sys::now(),
+            &crate::submit_pro::log_path(),
+        ) {
+            Ok(r) => {
+                let path = r.final_path.to_string_lossy().into_owned();
+                let copied = sys::set_clipboard_text(&path);
+                let name = r
+                    .final_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let mut body = format!("→ {name}");
+                if r.archived.is_some() {
+                    body.push_str(if vi {
+                        " · bài cũ đã cất vào _DaNop"
+                    } else {
+                        " · old file moved to _DaNop"
+                    });
+                }
+                if copied {
+                    body.push_str(if vi {
+                        " · đã copy đường dẫn (⌘V ở hộp thoại Upload)"
+                    } else {
+                        " · path copied (⌘V in the upload dialog)"
+                    });
+                }
+                sys::notify(title, &body);
+            }
+            Err(e) => sys::notify(title, &e),
+        }
+    });
+}
+
 fn custom(a: &profiles::CustomAction, vi: bool) {
     match a.kind.as_str() {
         "keys" => {
@@ -864,12 +945,16 @@ fn run_action(
         | MacAction::Minimize
         | MacAction::NextDisplay
         | MacAction::Snap(_)
-        | MacAction::Place(_) => window_action(act, pid, vi),
+        | MacAction::Place(_) => {
+            window_action(act, pid, vi);
+        }
         MacAction::Lens => lens(vi),
         MacAction::LensImage => {
             std::thread::spawn(sys::capture_region_to_clipboard);
         }
         MacAction::LensHistory => show_history_menu(vi),
+        MacAction::FinderSubmit => finder_submit(cfg.clone()),
+        MacAction::SubmitLog => show_submit_log(vi),
         MacAction::FinderCopyPath => finder(false, vi),
         MacAction::FinderTerminal => finder(true, vi),
         MacAction::BrowserCopyLink => browser_link(bundle, false, vi),
@@ -1105,10 +1190,11 @@ fn fill_menu(a: &App, menu: Id) {
         TAG_AUTOSTART,
         launch_agent_path().exists(),
     );
+    add_item(menu, tg, &t("Cài đặt…", "Settings…"), TAG_SETTINGS, false);
     add_item(
         menu,
         tg,
-        &t("Sửa profile (config.json)…", "Edit profiles (config.json)…"),
+        &t("Sửa config.json…", "Edit config.json…"),
         TAG_CONFIG,
         false,
     );
@@ -1140,6 +1226,18 @@ fn apply_accent(cfg: &config::AppConfig) {
 }
 
 fn on_menu(tag: isize) {
+    if tag >= TAG_LOG_ITEM {
+        let log = crate::submit_pro::read_log(&crate::submit_pro::log_path());
+        if let Some(e) = log.get((tag - TAG_LOG_ITEM) as usize) {
+            let p = std::path::Path::new(&e.to);
+            if p.exists() {
+                sys::open(&["-R", &e.to]);
+            } else if let Some(d) = p.parent() {
+                sys::open(&[&d.to_string_lossy()]);
+            }
+        }
+        return;
+    }
     if tag >= TAG_HIST_ITEM {
         let i = (tag - TAG_HIST_ITEM) as usize;
         let item = HISTORY.lock().ok().and_then(|h| h.get(i).cloned());
@@ -1151,6 +1249,7 @@ fn on_menu(tag: isize) {
         return;
     }
     let mut history = false;
+    let mut settings = false;
     with_app(|a| {
         let vi = a.vi();
         match tag {
@@ -1184,6 +1283,7 @@ fn on_menu(tag: isize) {
                 let p = config::config_file_path().to_string_lossy().into_owned();
                 sys::open(&["-t", &p]);
             }
+            TAG_SETTINGS => settings = true,
             TAG_FOLDER => {
                 let d = config::app_data_dir();
                 let _ = std::fs::create_dir_all(&d);
@@ -1230,6 +1330,11 @@ fn on_menu(tag: isize) {
             _ => {}
         }
     });
+    if settings {
+        if let Some(cfg) = with_app(|a| a.cfg.clone()) {
+            super::settings::open(cfg);
+        }
+    }
     if history {
         let vi = with_app(|a| a.vi()).unwrap_or(true);
         show_history_menu(vi);
@@ -1271,6 +1376,28 @@ fn toggle_autostart() {
     let _ = std::fs::write(&p, plist);
 }
 
+pub(super) fn autostart_enabled() -> bool {
+    launch_agent_path().exists()
+}
+
+/// Cửa sổ Cài đặt vừa lưu → áp dụng ngay (phím, màu, ngôn ngữ, khởi động cùng máy).
+pub(super) fn apply_settings(cfg: config::AppConfig, autostart: bool) {
+    with_app(|a| {
+        a.cfg = cfg;
+        apply_accent(&a.cfg);
+        register_hotkey(a);
+        set_status_icon(a);
+    });
+    if autostart != autostart_enabled() {
+        toggle_autostart();
+    }
+}
+
+/// Cấu hình đang dùng (cho E2E).
+pub(super) fn current_config() -> Option<config::AppConfig> {
+    with_app(|a| a.cfg.clone())
+}
+
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -1279,10 +1406,49 @@ fn xml_escape(s: &str) -> String {
 
 /// Menu nổi tại con trỏ: 10 kết quả SnapLens gần nhất, chọn = copy lại.
 fn show_history_menu(vi: bool) {
-    let items: Vec<String> = HISTORY
+    let items: Vec<(String, isize)> = HISTORY
         .lock()
-        .map(|h| h.iter().cloned().collect())
+        .map(|h| {
+            h.iter()
+                .enumerate()
+                .map(|(i, s)| (preview(s), TAG_HIST_ITEM + i as isize))
+                .collect()
+        })
         .unwrap_or_default();
+    let empty = if vi {
+        "Chưa có kết quả SnapLens nào"
+    } else {
+        "No SnapLens results yet"
+    };
+    popup_menu(&items, empty);
+}
+
+/// Menu nổi tại con trỏ: 10 lần nộp bài gần nhất, chọn = hiện file trong Finder.
+fn show_submit_log(vi: bool) {
+    let items: Vec<(String, isize)> = crate::submit_pro::read_log(&crate::submit_pro::log_path())
+        .iter()
+        .take(10)
+        .enumerate()
+        .map(|(i, e)| {
+            let name = std::path::Path::new(&e.to)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            (
+                format!("{} · {name}", crate::submit_pro::pretty_time(&e.time)),
+                TAG_LOG_ITEM + i as isize,
+            )
+        })
+        .collect();
+    let empty = if vi {
+        "Chưa nộp bài nào"
+    } else {
+        "No submissions yet"
+    };
+    popup_menu(&items, empty);
+}
+
+fn popup_menu(items: &[(String, isize)], empty: &str) {
     let Some(target) = with_app(|a| a.target_obj) else {
         return;
     };
@@ -1290,27 +1456,17 @@ fn show_history_menu(vi: bool) {
         let menu: Id = send1(
             send(cls("NSMenu"), "alloc"),
             "initWithTitle:",
-            ns_string("SnapLens"),
+            ns_string("PieWheel"),
         );
         if items.is_empty() {
-            add_item(
-                menu,
-                target,
-                if vi {
-                    "Chưa có kết quả SnapLens nào"
-                } else {
-                    "No SnapLens results yet"
-                },
-                0,
-                false,
-            );
+            add_item(menu, target, empty, 0, false);
         }
-        for (i, s) in items.iter().enumerate() {
-            let mut p = preview(s);
+        for (title, tag) in items {
+            let mut p = title.clone();
             if p.chars().count() > 60 {
                 p = format!("{}…", p.chars().take(60).collect::<String>());
             }
-            add_item(menu, target, &p, TAG_HIST_ITEM + i as isize, false);
+            add_item(menu, target, &p, *tag, false);
         }
         let (x, y) = sys::cursor();
         let pt = CGPoint {
@@ -1627,6 +1783,45 @@ fn check_update(vi: bool) {
     });
 }
 
+/// Menu Edit ẩn để ⌘C / ⌘V / ⌘A / ⌘Z / ⌘W dùng được trong cửa sổ Cài đặt.
+fn install_edit_menu(nsapp: Id) {
+    unsafe {
+        let bar: Id = send1(
+            send(cls("NSMenu"), "alloc"),
+            "initWithTitle:",
+            ns_string(""),
+        );
+        let app_item: Id = send(send(cls("NSMenuItem"), "alloc"), "init");
+        let _: () = send1(bar, "addItem:", app_item);
+        let edit_item: Id = send(send(cls("NSMenuItem"), "alloc"), "init");
+        let _: () = send1(bar, "addItem:", edit_item);
+        let edit: Id = send1(
+            send(cls("NSMenu"), "alloc"),
+            "initWithTitle:",
+            ns_string("Edit"),
+        );
+        for (title, action, key) in [
+            ("Undo", "undo:", "z"),
+            ("Cut", "cut:", "x"),
+            ("Copy", "copy:", "c"),
+            ("Paste", "paste:", "v"),
+            ("Select All", "selectAll:", "a"),
+            ("Close", "performClose:", "w"),
+        ] {
+            let it: Id = send3(
+                send(cls("NSMenuItem"), "alloc"),
+                "initWithTitle:action:keyEquivalent:",
+                ns_string(title),
+                sel(action),
+                ns_string(key),
+            );
+            let _: () = send1(edit, "addItem:", it);
+        }
+        let _: () = send1(edit_item, "setSubmenu:", edit);
+        let _: () = send1(nsapp, "setMainMenu:", bar);
+    }
+}
+
 /// Ghi bộ PNG cho `iconutil` (đóng gói `.app`).
 fn write_iconset(dir: &std::path::Path) -> bool {
     let _ = std::fs::create_dir_all(dir);
@@ -1657,6 +1852,15 @@ pub fn run() {
         eprintln!("PieWheel đang chạy rồi.");
         return;
     }
+    if let Some(d) = args.iter().find_map(|a| a.strip_prefix("--data=")) {
+        std::env::set_var("PIEWHEEL_DATA", d);
+    }
+    let e2e_dir = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--e2e="))
+        .map(std::path::PathBuf::from);
+    let self_test_mode = self_test_mode || e2e_dir.is_some();
+    let mut open_settings_later = false;
     let first_run = !self_test_mode && !config::config_file_path().exists();
     let cfg = config::load_config();
     apply_accent(&cfg);
@@ -1727,12 +1931,13 @@ pub fn run() {
         install_hotkey_handler();
         register_hotkey(&mut app);
 
-        if self_test_mode {
+        if has("--self-test") {
             let code = self_test(&mut app, shot);
             app.self_test = Some((Instant::now() + Duration::from_millis(1500), code));
             start_timer(&mut app);
         } else if first_run {
             save(&mut app);
+            open_settings_later = true;
             app.tutorial = Some(0);
             let hk = macplan::hotkey_label(&app.cfg.mac_hotkey);
             sys::notify(
@@ -1746,7 +1951,15 @@ pub fn run() {
         if !self_test_mode && app.cfg.check_updates {
             check_update(app.vi());
         }
+        let cfg_now = app.cfg.clone();
         APP.with(|a| *a.borrow_mut() = Some(app));
+        install_edit_menu(nsapp);
+        if open_settings_later {
+            super::settings::open(cfg_now);
+        }
+        if let Some(dir) = e2e_dir {
+            super::e2e::schedule(dir);
+        }
         let _: () = send(nsapp, "run");
     });
 }

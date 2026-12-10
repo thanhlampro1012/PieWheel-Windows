@@ -101,6 +101,28 @@ jobs:
           test -s "$RUNNER_TEMP/shots/wheel.png"
           test -s "$RUNNER_TEMP/shots/wheel_en.png"
 
+      # Runner macOS của GitHub tắt SIP → cấp quyền Trợ năng cho PieWheel qua TCC.db để E2E
+      # điều khiển cửa sổ thật. Không cấp được thì E2E vẫn chạy phần còn lại (bước cửa sổ = SKIP).
+      - name: Grant Accessibility to PieWheel
+        continue-on-error: true
+        run: |
+          BIN="$PWD/dist/PieWheel.app/Contents/MacOS/piewheel"
+          DB="/Library/Application Support/com.apple.TCC/TCC.db"
+          for svc in kTCCServiceAccessibility kTCCServicePostEvent; do
+            for pair in "io.github.piewheel|0" "$BIN|1"; do
+              client="${pair%|*}"; ctype="${pair##*|}"
+              sudo sqlite3 "$DB" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, flags, last_modified) VALUES ('$svc','$client',$ctype,2,4,1,0,CAST(strftime('%s','now') AS INTEGER));" || true
+            done
+          done
+          sudo sqlite3 "$DB" "SELECT service, client, auth_value FROM access WHERE client LIKE '%piewheel%';" || true
+
+      - name: E2E (OCR, clipboard, submit, settings window, real TextEdit window + Text Tools)
+        run: |
+          OUT="$RUNNER_TEMP/shots/e2e"; mkdir -p "$OUT"
+          perl -e 'alarm 180; exec @ARGV' open -W -n dist/PieWheel.app --args --data="$RUNNER_TEMP/pwe2e" --e2e="$OUT" || true
+          cat "$OUT/e2e.txt"
+          grep -q " 0 FAIL" "$OUT/e2e.txt"
+
       - name: Upload self-test screenshots
         if: always()
         uses: actions/upload-artifact@v4

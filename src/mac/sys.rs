@@ -392,3 +392,83 @@ pub fn ocr(img: CGImageRef) -> String {
 pub fn temp_dir() -> PathBuf {
     std::env::temp_dir().join("PieWheel")
 }
+
+#[repr(C)]
+struct Tm {
+    sec: i32,
+    min: i32,
+    hour: i32,
+    mday: i32,
+    mon: i32,
+    year: i32,
+    wday: i32,
+    yday: i32,
+    isdst: i32,
+    gmtoff: i64,
+    zone: *const std::ffi::c_char,
+}
+extern "C" {
+    fn time(t: *mut i64) -> i64;
+    fn localtime_r(t: *const i64, out: *mut Tm) -> *mut Tm;
+}
+
+/// Giờ địa phương hiện tại.
+pub fn now() -> crate::zipstore::DosTime {
+    unsafe {
+        let t = time(std::ptr::null_mut());
+        let mut tm: Tm = std::mem::zeroed();
+        localtime_r(&t, &mut tm);
+        crate::zipstore::DosTime {
+            year: (tm.year + 1900) as u16,
+            month: (tm.mon + 1) as u16,
+            day: tm.mday as u16,
+            hour: tm.hour as u16,
+            minute: tm.min as u16,
+            second: tm.sec.min(59) as u16,
+        }
+    }
+}
+
+/// File đang chọn trong cửa sổ Finder phía trước.
+pub fn finder_selection() -> Option<Vec<PathBuf>> {
+    let out = osascript(
+        "tell application \"Finder\"\nset out to \"\"\nrepeat with f in (get selection)\n\
+         set out to out & POSIX path of (f as alias) & linefeed\nend repeat\nreturn out\nend tell",
+    )?;
+    Some(
+        out.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(PathBuf::from)
+            .collect(),
+    )
+}
+
+/// Chữ trong ô đang focus của app `pid` (AXValue) — dùng cho E2E.
+pub fn focused_text(pid: i32) -> Option<String> {
+    unsafe {
+        let app = AXUIElementCreateApplication(pid);
+        if app.is_null() {
+            return None;
+        }
+        let attr = cf_string("AXFocusedUIElement");
+        let mut el: CFTypeRef = std::ptr::null();
+        let err = AXUIElementCopyAttributeValue(app, attr, &mut el);
+        CFRelease(attr);
+        CFRelease(app);
+        if err != 0 || el.is_null() {
+            return None;
+        }
+        let attr = cf_string("AXValue");
+        let mut v: CFTypeRef = std::ptr::null();
+        let err = AXUIElementCopyAttributeValue(el, attr, &mut v);
+        CFRelease(attr);
+        CFRelease(el);
+        if err != 0 || v.is_null() {
+            return None;
+        }
+        let out = (CFGetTypeID(v) == CFStringGetTypeID()).then(|| from_cf_string(v));
+        CFRelease(v);
+        out
+    }
+}

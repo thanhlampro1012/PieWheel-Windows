@@ -33,6 +33,10 @@ pub enum MacAction {
     LensImage,
     /// Xem lại kết quả SnapLens gần nhất.
     LensHistory,
+    /// Finder: đổi tên file đang chọn theo mẫu nộp bài (MSSV_HoTen…).
+    FinderSubmit,
+    /// Nhật ký nộp bài (chọn 1 dòng → hiện file trong Finder).
+    SubmitLog,
     FinderCopyPath,
     FinderTerminal,
     BrowserCopyLink,
@@ -140,7 +144,7 @@ pub fn slot_icon(slot: Slot, kind: AppKind) -> &'static str {
         Slot::SnapLeft => "◀︎",
         Slot::TextTools => "Aa",
         Slot::Smart => match kind {
-            AppKind::Explorer => "📋",
+            AppKind::Explorer => "📤",
             AppKind::Browser => "🔗",
             AppKind::Code => "{ }",
             AppKind::Other => "▦",
@@ -173,7 +177,7 @@ pub fn petal(
         Slot::SnapLeft => (t("Nửa trái", "Snap left"), MacAction::Snap(Side::Left)),
         Slot::TextTools => (text_mode.label(vi), MacAction::Text(text_mode)),
         Slot::Smart => match kind {
-            AppKind::Explorer => (t("Copy path", "Copy path"), MacAction::FinderCopyPath),
+            AppKind::Explorer => (t("Nộp bài", "Submit"), MacAction::FinderSubmit),
             AppKind::Browser => ("Copy link", MacAction::BrowserCopyLink),
             AppKind::Code => ("Format code", MacAction::CodeFormat),
             AppKind::Other => ("Mission Control", MacAction::MissionControl),
@@ -242,7 +246,11 @@ pub fn chips(slot: Slot, kind: AppKind, vi: bool) -> Vec<Chip> {
             })
             .collect(),
         Slot::Smart => match kind {
-            AppKind::Explorer => vec![chip(vi, "Terminal", "Terminal", FinderTerminal)],
+            AppKind::Explorer => vec![
+                chip(vi, "Copy path", "Copy path", FinderCopyPath),
+                chip(vi, "Terminal", "Terminal", FinderTerminal),
+                chip(vi, "Nhật ký nộp", "Submit log", SubmitLog),
+            ],
             AppKind::Browser => vec![chip(vi, "Link MD", "MD link", BrowserMdLink)],
             AppKind::Code => vec![
                 chip(vi, "Lệnh", "Commands", CodePalette),

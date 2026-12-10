@@ -269,9 +269,96 @@ pub fn last_folder(log: &Path) -> Option<PathBuf> {
     candidates.into_iter().flatten().find(|p| p.is_dir())
 }
 
+/// Tên nộp bài theo mẫu chung (để xem trước). `None` nếu mẫu cần MSSV mà chưa cài.
+pub fn preview_name(cfg: &crate::config::AppConfig) -> Option<String> {
+    if cfg.mssv.trim().is_empty() && cfg.submit_template.contains("{MSSV}") {
+        return None;
+    }
+    let name = textops::render_template(&cfg.submit_template, &cfg.mssv, &cfg.ho_ten);
+    (!name.is_empty()).then_some(name)
+}
+
+/// Cả luồng nộp bài (dùng cho macOS): mẫu tên theo thư mục → kiểm tra → đổi tên/sao chép → ghi nhật ký.
+pub fn submit_all(
+    cfg: &crate::config::AppConfig,
+    paths: &[PathBuf],
+    when: crate::zipstore::DosTime,
+    log: &Path,
+) -> Result<crate::submit::SubmitResult, String> {
+    let vi = cfg.is_vi();
+    let Some(base) = preview_name(cfg) else {
+        return Err(if vi {
+            "Chưa cài MSSV / Họ tên (menu PieWheel → Cài đặt).".into()
+        } else {
+            "Student ID / name not set (PieWheel menu → Settings).".into()
+        });
+    };
+    let base = match paths.first().and_then(|p| p.parent()) {
+        Some(dir) => {
+            let t = template_for(&cfg.folder_templates, &cfg.submit_template, dir);
+            let named = if t == cfg.submit_template {
+                base
+            } else {
+                textops::render_template(t, &cfg.mssv, &cfg.ho_ten)
+            };
+            finalize(&named, dir)
+        }
+        None => base,
+    };
+    if let Some(p) = check(paths, cfg.submit_max_mb) {
+        return Err(p.message(vi));
+    }
+    let r = crate::submit::submit(paths, &base, cfg.submit_mode, when)?;
+    let _ = append_log(
+        log,
+        LogEntry {
+            time: when.stamp(),
+            from: paths
+                .iter()
+                .map(|p| p.to_string_lossy().to_string())
+                .collect(),
+            to: r.final_path.to_string_lossy().to_string(),
+            archived: r.archived.as_ref().map(|a| a.to_string_lossy().to_string()),
+        },
+    );
+    Ok(r)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn submit_all_renames_and_logs() {
+        let d = tmp("all");
+        let f = d.join("bai lam.docx");
+        fs::write(&f, b"noi dung").unwrap();
+        let log = d.join("log.json");
+        let mut cfg = crate::config::AppConfig::default();
+        let when = crate::zipstore::DosTime {
+            year: 2026,
+            month: 12,
+            day: 11,
+            hour: 9,
+            minute: 5,
+            second: 0,
+        };
+        // Chưa cài MSSV → báo lỗi, không đụng file.
+        assert!(submit_all(&cfg, std::slice::from_ref(&f), when, &log).is_err());
+        assert!(f.exists());
+        cfg.mssv = "SV001".into();
+        cfg.ho_ten = "Nguyễn Văn A".into();
+        let r = submit_all(&cfg, std::slice::from_ref(&f), when, &log).unwrap();
+        assert_eq!(
+            r.final_path.file_name().unwrap().to_string_lossy(),
+            "SV001_NguyenVanA.docx"
+        );
+        assert!(r.final_path.exists());
+        let entries = read_log(&log);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].time, "2026-12-11_0905");
+        let _ = fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn read_log_newest_first() {

@@ -57,6 +57,9 @@ fn apps(list: &[&str]) -> Vec<String> {
 }
 
 pub fn defaults() -> Vec<Profile> {
+    if cfg!(target_os = "macos") {
+        return mac_defaults();
+    }
     vec![
         Profile {
             name: "Học tập".into(),
@@ -169,6 +172,52 @@ pub fn pick(profiles: &[Profile], active: usize, exe: Option<&str>) -> usize {
     } else {
         active.min(profiles.len() - 1)
     }
+}
+
+/// Profile mẫu cho macOS (bundle id / tên app, phím ⌘).
+pub fn mac_defaults() -> Vec<Profile> {
+    vec![
+        Profile {
+            name: "Học tập".into(),
+            apps: apps(&[
+                "com.microsoft.Word",
+                "com.microsoft.Powerpoint",
+                "com.apple.iWork.Pages",
+                "com.apple.Preview",
+                "com.adobe.Reader",
+            ]),
+            actions: vec![
+                act("Google Dịch", "6h", "url", "https://translate.google.com"),
+                act("Máy tính", "3h", "open", "Calculator"),
+            ],
+        },
+        Profile {
+            name: "Lập trình".into(),
+            apps: apps(&[
+                "com.microsoft.VSCode",
+                "com.todesktop.230313mzl4w4u92",
+                "com.apple.Terminal",
+                "com.googlecode.iterm2",
+                "com.jetbrains.intellij",
+            ]),
+            actions: vec![
+                act("GitHub", "6h", "url", "https://github.com"),
+                act("Activity Monitor", "3h", "open", "Activity Monitor"),
+            ],
+        },
+        Profile {
+            name: "Thiết kế".into(),
+            apps: apps(&[
+                "com.figma.Desktop",
+                "com.adobe.Photoshop",
+                "com.adobe.illustrator",
+            ]),
+            actions: vec![
+                act("Coolors", "6h", "url", "https://coolors.co"),
+                act("Chụp màn hình", "3h", "keys", "Cmd+Shift+5"),
+            ],
+        },
+    ]
 }
 
 /// Thứ tự cánh / loại khi bấm chip để đổi trong Studio.
@@ -457,6 +506,13 @@ pub fn import(path: &Path) -> Result<Vec<Profile>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mac_defaults_are_valid() {
+        let d = mac_defaults();
+        assert_eq!(validate(&d, true), Ok(()));
+        assert_eq!(clean(&d), d);
+    }
 
     #[test]
     fn main_action_one_per_slot() {
