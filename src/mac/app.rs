@@ -2107,7 +2107,7 @@ pub fn run() {
             self_test: None,
         };
         set_status_icon(&app);
-        fill_menu(&app, menu);
+        // Menu được điền khi mở (menuNeedsUpdate:) → không tốn RAM lúc nghỉ.
         install_hotkey_handler();
         register_hotkey(&mut app);
 

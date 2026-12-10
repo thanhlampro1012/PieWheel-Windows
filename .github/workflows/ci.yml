@@ -134,6 +134,7 @@ jobs:
           RSS=$(ps -o rss= -p "$PID" | tr -d ' ')
           FP=$(vmmap --summary "$PID" 2>/dev/null | awk '/Physical footprint:/ {print $3; exit}')
           echo "RSS=${RSS} KB, physical footprint=${FP}"
+          footprint "$PID" 2>/dev/null | head -45 || true
           kill "$PID" || true
           KB=$(echo "$FP" | awk '/K$/ {sub("K",""); print int($1)} /M$/ {sub("M",""); print int($1*1024)} /G$/ {sub("G",""); print int($1*1048576)}')
           echo "footprint=${KB} KB"
