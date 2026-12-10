@@ -53,6 +53,8 @@ pub struct AppConfig {
     pub update_notified: String,
     /// Hỏi "Cài vào máy?" khi chạy bản portable (chọn No → không hỏi lại).
     pub ask_install: bool,
+    /// Màu nhấn "#rrggbb" chọn trong Studio; rỗng = Tự động theo Dynamic Island.
+    pub accent_color: String,
 }
 
 impl Default for AppConfig {
@@ -79,6 +81,7 @@ impl Default for AppConfig {
             update_checked_at: 0,
             update_notified: String::new(),
             ask_install: true,
+            accent_color: String::new(),
         }
     }
 }

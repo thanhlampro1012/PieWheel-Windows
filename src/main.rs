@@ -144,8 +144,15 @@ pub(crate) fn reload_config() {
     with_app(|a| {
         a.cfg = config::load_config();
         a.cfg_mtime = config_mtime();
-        apply_hook_config(&a.cfg);
+        if apply_hook_config(&a.cfg) {
+            a.accent_changed();
+        }
     });
+}
+
+/// Màu nhấn vừa đổi (Studio xem trước / hủy) → vẽ lại icon tray, tạo lại renderer.
+pub(crate) fn accent_refresh() {
+    with_app(|a| a.accent_changed());
 }
 
 fn trim_working_set() {
@@ -160,12 +167,14 @@ fn config_mtime() -> Option<std::time::SystemTime> {
         .ok()
 }
 
-fn apply_hook_config(cfg: &AppConfig) {
+/// Áp dụng cấu hình phím kích hoạt + màu nhấn. Trả `true` nếu màu nhấn vừa đổi.
+fn apply_hook_config(cfg: &AppConfig) -> bool {
     hook::CFG_CAPS.store(cfg.trigger_caps_lock, Ordering::Relaxed);
     hook::CFG_ALT_RIGHT.store(cfg.trigger_alt_right_click, Ordering::Relaxed);
     hook::CFG_ALT_Q.store(cfg.trigger_alt_q, Ordering::Relaxed);
     hook::CFG_FULLSCREEN_GUARD.store(cfg.fullscreen_guard, Ordering::Relaxed);
     island::ENABLED.store(cfg.island_hud, Ordering::Relaxed);
+    theme::set_user_accent(theme::parse_hex(&cfg.accent_color))
 }
 
 struct App {
@@ -291,8 +300,16 @@ impl App {
         if m != self.cfg_mtime {
             self.cfg_mtime = m;
             self.cfg = config::load_config();
-            apply_hook_config(&self.cfg);
+            if apply_hook_config(&self.cfg) {
+                self.accent_changed();
+            }
         }
+    }
+
+    /// Màu nhấn vừa đổi → vẽ lại icon tray, tạo lại renderer.
+    fn accent_changed(&mut self) {
+        tray::refresh_icon(self.hwnd);
+        self.renderer = None;
     }
 
     fn open(&mut self, x: i32, y: i32) {
@@ -1522,7 +1539,7 @@ fn main() {
     if !dev_mode {
         update::cleanup();
     }
-    apply_hook_config(&cfg);
+    let _ = apply_hook_config(&cfg);
 
     let hwnd = match create_window() {
         Ok(h) => h,

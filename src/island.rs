@@ -238,8 +238,7 @@ pub fn sync_theme() -> bool {
     };
     let mut changed = false;
     if let Some(rgb) = accent_from_config(&json) {
-        changed |= crate::theme::accent_rgb() != rgb;
-        crate::theme::set_accent(rgb);
+        changed |= crate::theme::set_accent(rgb);
     }
     if let Some(font) = font_from_config(&json) {
         changed |= crate::theme::set_ui_font(font);

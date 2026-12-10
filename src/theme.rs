@@ -43,11 +43,21 @@ pub const FG_MUTED: Rgba = Rgba::hex(0x768390, 1.0);
 #[cfg(test)]
 pub const ACCENT: Rgba = Rgba::hex(0x539bf5, 1.0);
 
-/// Màu accent đang dùng (0xRRGGBB) — mặc định như trên, đọc theo Dynamic Island nếu có.
-static ACCENT_RGB: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x539bf5);
+/// Bảng màu nhấn — giống bảng chọn màu của Dynamic Island.
+pub const ACCENT_PALETTE: [u32; 8] = [
+    0x539bf5, 0x38bdf8, 0xa78bfa, 0xf472b6, 0x34d399, 0xfb923c, 0xfacc15, 0xcdd9e5,
+];
+const NO_USER: u32 = u32::MAX;
+
+/// Màu accent đang dùng (0xRRGGBB) = màu người dùng chọn, nếu không thì màu của Island.
+static ACCENT_RGB: AtomicU32 = AtomicU32::new(0x539bf5);
+/// Màu đọc từ Dynamic Island (mặc định #539bf5 nếu không có Island).
+static ISLAND_RGB: AtomicU32 = AtomicU32::new(0x539bf5);
+/// Màu người dùng chọn trong Studio (`NO_USER` = Tự động theo Island).
+static USER_RGB: AtomicU32 = AtomicU32::new(NO_USER);
 
 pub fn accent() -> Rgba {
-    Rgba::hex(ACCENT_RGB.load(std::sync::atomic::Ordering::Relaxed), 1.0)
+    Rgba::hex(accent_rgb(), 1.0)
 }
 
 /// Nền cánh / chip đang chọn: accent pha tối với nền (accent mặc định → ≈ `#2f4a6e`).
@@ -56,12 +66,33 @@ pub fn accent_tint(a: f32) -> Rgba {
 }
 
 pub fn accent_rgb() -> u32 {
-    ACCENT_RGB.load(std::sync::atomic::Ordering::Relaxed)
+    ACCENT_RGB.load(Relaxed)
 }
 
-pub fn set_accent(rgb: u32) {
-    ACCENT_RGB.store(rgb & 0xff_ffff, std::sync::atomic::Ordering::Relaxed);
+/// Tính lại màu đang dùng; trả `true` nếu màu vừa đổi.
+fn recompute() -> bool {
+    let user = USER_RGB.load(Relaxed);
+    let rgb = if user == NO_USER {
+        ISLAND_RGB.load(Relaxed)
+    } else {
+        user
+    };
+    ACCENT_RGB.swap(rgb, Relaxed) != rgb
 }
+
+/// Màu đọc từ Dynamic Island (chỉ có tác dụng khi người dùng để "Tự động").
+pub fn set_accent(rgb: u32) -> bool {
+    ISLAND_RGB.store(rgb & 0xff_ffff, Relaxed);
+    recompute()
+}
+
+/// Màu người dùng chọn; `None` = Tự động theo Island. Trả `true` nếu màu đang dùng vừa đổi.
+pub fn set_user_accent(rgb: Option<u32>) -> bool {
+    USER_RGB.store(rgb.map_or(NO_USER, |c| c & 0xff_ffff), Relaxed);
+    recompute()
+}
+
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 /// Font chữ trên vòng tròn (đọc theo Dynamic Island nếu có).
 #[derive(Clone, Debug, PartialEq)]
@@ -205,6 +236,20 @@ pub fn smart_icon(kind: AppKind) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_accent_wins_over_island() {
+        set_accent(0x539bf5);
+        set_user_accent(None);
+        assert!(set_accent(0xff7b72), "Tự động → theo màu Island");
+        assert_eq!(accent_rgb(), 0xff7b72);
+        assert!(set_user_accent(Some(0x34d399)));
+        assert!(!set_accent(0x123456), "đã chọn màu → Island đổi không ảnh hưởng");
+        assert_eq!(accent_rgb(), 0x34d399);
+        assert!(set_user_accent(None));
+        assert_eq!(accent_rgb(), 0x123456, "về Tự động → lấy lại màu Island mới nhất");
+        set_accent(0x539bf5);
+    }
 
     #[test]
     fn hex_parses() {

@@ -103,6 +103,8 @@ enum Item {
     Toggle(Tog),
     Mode(SubmitMode),
     Lang(bool),
+    /// 0 = Tự động theo Island, 1..=8 = `theme::ACCENT_PALETTE[i - 1]`.
+    Accent(usize),
     Save,
     Cancel,
     OpenJson,
@@ -217,6 +219,13 @@ fn padded(list: &[Profile]) -> Vec<Profile> {
     v
 }
 
+/// Vị trí của màu trong hàng chấm màu (0 = Tự động / màu lạ).
+fn accent_index(hex: &str) -> usize {
+    theme::parse_hex(hex)
+        .and_then(|c| theme::ACCENT_PALETTE.iter().position(|&p| p == c))
+        .map_or(0, |i| i + 1)
+}
+
 fn tr(vi: bool, v: &'static str, e: &'static str) -> &'static str {
     if vi {
         v
@@ -259,6 +268,8 @@ struct Layout {
     toggles: Vec<(Tog, RECT)>,
     lang_label: RECT,
     langs: [RECT; 2],
+    accent_label: RECT,
+    accents: [RECT; 9],
     separator: RECT,
     open_json: RECT,
     cancel: RECT,
@@ -359,6 +370,8 @@ fn layout(k: f32) -> Layout {
             r(rx + col - seg_w, 266.0, seg_w / 2.0, 34.0),
             r(rx + col - seg_w / 2.0, 266.0, seg_w / 2.0, 34.0),
         ],
+        accent_label: r(lx, 382.0, col, 18.0),
+        accents: std::array::from_fn(|i| r(lx + i as f32 * 30.0, 402.0, 26.0, 26.0)),
         separator: r(0.0, footer - 16.0, W, 1.0),
         open_json: r(PAD, footer, 150.0, 34.0),
         cancel: r(W - PAD - 96.0 * 2.0 - 10.0, footer, 96.0, 34.0),
@@ -463,6 +476,8 @@ impl Layout {
                     Some(Item::Lang(true))
                 } else if c(&self.langs[1]) {
                     Some(Item::Lang(false))
+                } else if let Some(i) = at(&self.accents) {
+                    Some(Item::Accent(i))
                 } else {
                     self.toggles
                         .iter()
@@ -617,6 +632,35 @@ impl Studio {
         unsafe {
             let _ = InvalidateRect(self.hwnd, None, false);
         }
+    }
+
+    /// Chọn màu nhấn: xem trước ngay (Studio + icon khay), Lưu mới ghi vào config.
+    fn pick_accent(&mut self, i: usize) {
+        let vi = self.vi();
+        self.cfg.accent_color = match i {
+            0 => String::new(),
+            _ => format!("#{:06x}", theme::ACCENT_PALETTE[i - 1]),
+        };
+        if theme::set_user_accent(theme::parse_hex(&self.cfg.accent_color)) {
+            crate::accent_refresh();
+            set_window_icons(self.hwnd);
+        }
+        self.status = if i == 0 {
+            tr(
+                vi,
+                "Màu nhấn: tự động theo Dynamic Island",
+                "Accent: follow Dynamic Island",
+            )
+            .into()
+        } else {
+            format!(
+                "{} {} — {}",
+                tr(vi, "Màu nhấn", "Accent"),
+                self.cfg.accent_color,
+                tr(vi, "bấm Lưu để giữ", "press Save to keep")
+            )
+        };
+        self.status_ok = true;
     }
 
     fn toggle_value(&self, t: Tog) -> bool {
@@ -1229,6 +1273,7 @@ impl Studio {
             Item::Mode(SubmitMode::Rename) => l.modes[0],
             Item::Mode(SubmitMode::Copy) => l.modes[1],
             Item::Lang(v) => l.langs[(!v) as usize],
+            Item::Accent(i) => l.accents[i],
             Item::Save => l.save,
             Item::Cancel => l.cancel,
             Item::OpenJson => l.open_json,
@@ -1536,6 +1581,60 @@ impl Studio {
                 self.hover == Some(Item::Lang(false)),
             ],
         );
+        self.paint_accents(dc);
+    }
+
+    /// Hàng chấm màu nhấn: "A" (Tự động theo Island) + 8 màu như Dynamic Island.
+    fn paint_accents(&self, dc: HDC) {
+        let l = &self.lay;
+        let vi = self.vi();
+        gdi::text(
+            dc,
+            tr(vi, "Màu nhấn", "Accent color"),
+            l.accent_label,
+            self.font_small,
+            theme::FG,
+            DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_LEFT,
+        );
+        let cur = accent_index(&self.cfg.accent_color);
+        for (i, &r) in l.accents.iter().enumerate() {
+            let on = i == cur;
+            let hot = self.hover == Some(Item::Accent(i));
+            let shrink = self.px(if on || hot { 1.0 } else { 3.0 });
+            let dot = gdi::inflate(r, -shrink);
+            let d = dot.right - dot.left;
+            if i == 0 {
+                // Tự động: vòng rỗng + chữ A, viền màu Island hiện tại.
+                let ring = if on {
+                    Rgba::hex(0xffffff, 0.95)
+                } else {
+                    theme::FG_MUTED
+                };
+                gdi::round_rect(
+                    dc,
+                    dot,
+                    d,
+                    Some(theme::CARD),
+                    ring,
+                    self.px(if on { 2.0 } else { 1.0 }),
+                );
+                gdi::text(
+                    dc,
+                    "A",
+                    dot,
+                    self.font_bold,
+                    theme::FG,
+                    DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_CENTER,
+                );
+            } else {
+                let c = Rgba::hex(theme::ACCENT_PALETTE[i - 1], 1.0);
+                if on {
+                    gdi::round_rect(dc, dot, d, Some(c), Rgba::hex(0xffffff, 0.95), self.px(2.0));
+                } else {
+                    gdi::round_rect(dc, dot, d, Some(c), c, 1);
+                }
+            }
+        }
     }
 
     /// Ô nhập: khung bo góc (EDIT con nằm bên trong), viền accent khi có focus.
@@ -1868,6 +1967,7 @@ impl Studio {
         cur.submit_mode = self.cfg.submit_mode;
         cur.island_hud = self.cfg.island_hud;
         cur.check_updates = self.cfg.check_updates;
+        cur.accent_color = self.cfg.accent_color.clone();
         if !cur.trigger_caps_lock && !cur.trigger_alt_right_click && !cur.trigger_alt_q {
             self.status = tr(
                 self.vi(),
@@ -1952,6 +2052,7 @@ fn click(item: Item) {
             Item::Toggle(t) => s.flip(t),
             Item::Mode(m) => s.cfg.submit_mode = m,
             Item::Lang(vi) => s.cfg.language = if vi { "vi" } else { "en" }.into(),
+            Item::Accent(i) => s.pick_accent(i),
             Item::Save => {
                 if s.save() {
                     after = After::Close;
@@ -2198,12 +2299,51 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_DESTROY => {
             let s = STUDIO.with(|c| c.try_borrow_mut().ok().and_then(|mut o| o.take()));
             drop(s);
+            // Đóng mà không lưu → bỏ màu đang xem trước, trả về màu đã lưu.
+            if theme::set_user_accent(theme::parse_hex(&config::load_config().accent_color)) {
+                crate::accent_refresh();
+            }
             crate::schedule_idle_trim();
             return LRESULT(0);
         }
         _ => {}
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+// Studio mở nhiều lần → chỉ tạo lại icon khi màu nhấn đổi (icon cũ không xóa vì có thể
+// vẫn là icon của window class đã đăng ký; chỉ tốn vài KB mỗi lần đổi màu).
+fn studio_icon(big: bool) -> windows::Win32::UI::WindowsAndMessaging::HICON {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXICON, SM_CXSMICON};
+    static ICONS: std::sync::Mutex<Option<(u32, [isize; 2])>> = std::sync::Mutex::new(None);
+    let accent = theme::accent_rgb();
+    let mut cur = ICONS.lock().unwrap_or_else(|e| e.into_inner());
+    if cur.map(|(a, _)| a) != Some(accent) {
+        let icons = [SM_CXSMICON, SM_CXICON].map(|m| {
+            let size = unsafe { GetSystemMetrics(m) }.clamp(16, 256) as u32;
+            crate::appicon::create(size, accent)
+                .map(|i| i.0 as isize)
+                .unwrap_or(0)
+        });
+        *cur = Some((accent, icons));
+    }
+    let h = cur.map_or(0, |(_, i)| i[big as usize]);
+    windows::Win32::UI::WindowsAndMessaging::HICON(h as *mut _)
+}
+
+/// Đặt icon cho cửa sổ Studio: taskbar / Alt+Tab đọc WM_GETICON trước icon của class.
+fn set_window_icons(hwnd: HWND) {
+    for (kind, big) in [(ICON_BIG, true), (ICON_SMALL, false)] {
+        let icon = studio_icon(big);
+        unsafe {
+            SendMessageW(
+                hwnd,
+                WM_SETICON,
+                WPARAM(kind as usize),
+                LPARAM(icon.0 as isize),
+            );
+        }
+    }
 }
 
 /// Mở Studio giữa màn hình đang có con trỏ (đã mở thì đưa lên trước). Gọi trên thread chính.
@@ -2257,20 +2397,6 @@ pub fn open_page(profiles_page: bool) {
     let font_bold = gdi::font(px(12.0), true);
     let font_title = gdi::font(px(19.0), true);
     let fonts = [font, font_small, font_bold, font_title];
-    // Studio mở nhiều lần → chỉ tạo icon 1 lần. `big` = icon taskbar / Alt+Tab, nhỏ = góc cửa sổ.
-    fn studio_icon(big: bool) -> windows::Win32::UI::WindowsAndMessaging::HICON {
-        use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXICON, SM_CXSMICON};
-        static ICONS: std::sync::OnceLock<[isize; 2]> = std::sync::OnceLock::new();
-        let icons = ICONS.get_or_init(|| {
-            [SM_CXSMICON, SM_CXICON].map(|m| {
-                let size = unsafe { GetSystemMetrics(m) }.clamp(16, 256) as u32;
-                crate::appicon::create(size, crate::theme::accent_rgb())
-                    .map(|i| i.0 as isize)
-                    .unwrap_or(0)
-            })
-        });
-        windows::Win32::UI::WindowsAndMessaging::HICON(icons[big as usize] as *mut _)
-    }
     let free_fonts = || unsafe {
         for f in fonts {
             let _ = DeleteObject(f);
@@ -2311,16 +2437,7 @@ pub fn open_page(profiles_page: bool) {
             free_fonts();
             return;
         };
-        // Đặt icon trực tiếp cho cửa sổ: taskbar đọc WM_GETICON trước icon của class.
-        for (kind, big) in [(ICON_BIG, true), (ICON_SMALL, false)] {
-            let icon = studio_icon(big);
-            SendMessageW(
-                hwnd,
-                WM_SETICON,
-                WPARAM(kind as usize),
-                LPARAM(icon.0 as isize),
-            );
-        }
+        set_window_icons(hwnd);
         let corner = DWMWCP_ROUND;
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -2481,7 +2598,24 @@ mod tests {
             assert_eq!(hit(x, y), Some(Item::Lang(false)));
             let (x, y) = center(l.modes[1]);
             assert_eq!(hit(x, y), Some(Item::Mode(SubmitMode::Copy)));
+            // Hàng màu nhấn: dưới chế độ nộp, trên chân trang, không tràn sang cột phải.
+            assert!(l.accent_label.top >= l.modes[0].bottom);
+            assert!(l.accents[8].bottom < l.separator.top);
+            assert!(l.accents[8].right <= l.toggles[0].1.left);
+            for i in [0, 3, 8] {
+                let (x, y) = center(l.accents[i]);
+                assert_eq!(hit(x, y), Some(Item::Accent(i)));
+            }
         }
+    }
+
+    #[test]
+    fn accent_index_matches_palette() {
+        assert_eq!(accent_index(""), 0);
+        assert_eq!(accent_index("#123456"), 0);
+        assert_eq!(accent_index("#539bf5"), 1);
+        assert_eq!(accent_index("#A78BFA"), 3);
+        assert_eq!(accent_index("#cdd9e5"), 8);
     }
 
     #[test]
