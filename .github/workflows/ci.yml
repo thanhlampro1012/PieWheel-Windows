@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - test/pin-updater-e2e
   pull_request:
     branches:
       - main
@@ -60,5 +61,11 @@ jobs:
 
       - name: Install / uninstall / auto-update E2E
         shell: powershell
-        timeout-minutes: 5
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install_e2e.ps1
+        timeout-minutes: 8
+        run: |
+          $testArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'scripts\install_e2e.ps1')
+          if ($env:GITHUB_REF_NAME -eq 'test/pin-updater-e2e') {
+            $testArgs += @('-UpdateFromTag', 'v2.3.2', '-UpdateToTag', 'v2.3.3')
+          }
+          & powershell @testArgs
+          exit $LASTEXITCODE
