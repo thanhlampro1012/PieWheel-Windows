@@ -391,7 +391,7 @@ fn create_panel() -> (Id, Id) {
             rect,
             1usize << 7,
             2usize,
-            NO,
+            YES,
         );
         let _: () = send1(panel, "setOpaque:", NO);
         let _: () = send1(
@@ -470,6 +470,7 @@ fn show_at(a: &mut App, center: (f64, f64)) {
     a.closing = false;
     a.last_frame = Instant::now();
     a.opened_at = Instant::now();
+    ensure_panel(a);
     unsafe {
         let _: () = send2(a.panel, "setFrame:display:", frame, NO);
         let _: () = send1(a.view, "setNeedsDisplay:", YES);
@@ -478,15 +479,69 @@ fn show_at(a: &mut App, center: (f64, f64)) {
     start_timer(a);
 }
 
+/// Cửa sổ vòng tròn chỉ tạo khi cần (giữ RAM thấp lúc nghỉ).
+fn ensure_panel(a: &mut App) {
+    if a.panel.is_null() {
+        let (p, v) = create_panel();
+        a.panel = p;
+        a.view = v;
+    }
+}
+
+extern "C" {
+    fn malloc_zone_pressure_relief(zone: *mut c_void, goal: usize) -> usize;
+}
+
+/// Hẹn giải phóng cửa sổ vòng tròn + trả RAM rảnh cho hệ thống sau `secs` giây không dùng.
+fn schedule_trim(secs: f64) {
+    unsafe {
+        let t = CFRunLoopTimerCreate(
+            std::ptr::null(),
+            CFAbsoluteTimeGetCurrent() + secs,
+            0.0,
+            0,
+            0,
+            on_trim,
+            std::ptr::null_mut(),
+        );
+        CFRunLoopAddTimer(CFRunLoopGetMain(), t, kCFRunLoopCommonModes);
+        CFRelease(t);
+    }
+}
+
+extern "C" fn on_trim(_t: *mut c_void, _i: *mut c_void) {
+    with_app(|a| {
+        let idle = !a.open && a.opened_at.elapsed() >= Duration::from_secs(IDLE_TRIM_SECS);
+        if idle && !a.panel.is_null() && a.self_test.is_none() {
+            unsafe {
+                let _: () = send1(a.panel, "setContentView:", NIL);
+                let _: () = send(a.view, "release");
+                let _: () = send(a.panel, "close");
+                let _: () = send(a.panel, "release");
+            }
+            a.panel = NIL;
+            a.view = NIL;
+        }
+    });
+    unsafe {
+        malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+    }
+}
+
+const IDLE_TRIM_SECS: u64 = 20;
+
 fn hide(a: &mut App) {
     a.open = false;
     a.closing = false;
     a.sticky = false;
-    unsafe {
-        let _: () = send1(a.panel, "setIgnoresMouseEvents:", YES);
-        let _: () = send1(a.panel, "orderOut:", NIL);
+    if !a.panel.is_null() {
+        unsafe {
+            let _: () = send1(a.panel, "setIgnoresMouseEvents:", YES);
+            let _: () = send1(a.panel, "orderOut:", NIL);
+        }
     }
     stop_timer(a);
+    schedule_trim(IDLE_TRIM_SECS as f64 + 0.5);
 }
 
 fn open_wheel() {
@@ -1658,6 +1713,7 @@ fn self_test(a: &mut App, shot: Option<std::path::PathBuf>) -> i32 {
             eprintln!("FAIL: {what}");
         }
     };
+    ensure_panel(a);
     check(!a.panel.is_null() && !a.view.is_null(), "tạo NSPanel");
     check(!a.status_item.is_null(), "tạo icon thanh menu");
     check(!a.hotkey.is_null(), "đăng ký phím nóng");
@@ -1994,7 +2050,7 @@ pub fn run() {
     }
     log_line(&format!("macOS: khởi động PieWheel {VERSION}"));
 
-    autorelease(|| unsafe {
+    let nsapp = autorelease(|| unsafe {
         let nsapp: Id = send(cls("NSApplication"), "sharedApplication");
         let _: Bool = send1(nsapp, "setActivationPolicy:", 1isize); // Accessory: không icon Dock
         let target_cls = make_class(
@@ -2010,7 +2066,7 @@ pub fn run() {
             ],
         );
         let target_obj: Id = send(send(target_cls, "alloc"), "init");
-        let (panel, view) = create_panel();
+        let (panel, view) = (NIL, NIL);
         let bar: Id = send(cls("NSStatusBar"), "systemStatusBar");
         let item: Id = send1(bar, "statusItemWithLength:", -1.0f64);
         let _: Id = send(item, "retain");
@@ -2084,6 +2140,11 @@ pub fn run() {
         if let Some(dir) = e2e_dir {
             super::e2e::schedule(dir);
         }
-        let _: () = send(nsapp, "run");
+        schedule_trim(3.0);
+        nsapp
     });
+    // Pool khởi tạo đã xả → vào run loop (AppKit tự tạo pool cho mỗi sự kiện).
+    unsafe {
+        let _: () = send(nsapp, "run");
+    }
 }

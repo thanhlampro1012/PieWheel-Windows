@@ -123,6 +123,7 @@ jobs:
           cat "$OUT/e2e.txt"
           grep -q " 0 FAIL" "$OUT/e2e.txt"
 
+      # Activity Monitor hiển thị "Physical footprint" (RSS trên macOS tính cả thư viện hệ thống dùng chung).
       - name: Idle memory (wheel hidden, 15 s after launch)
         run: |
           D="$RUNNER_TEMP/pwidle"; mkdir -p "$D"
@@ -131,10 +132,12 @@ jobs:
           sleep 15
           PID=$(pgrep -f "dist/PieWheel.app/Contents/MacOS/piewheel" | head -1)
           RSS=$(ps -o rss= -p "$PID" | tr -d ' ')
-          FOOT=$(footprint -p "$PID" 2>/dev/null | grep -i "phys_footprint:" | head -1 || true)
-          echo "RSS=${RSS} KB ${FOOT}"
+          FP=$(vmmap --summary "$PID" 2>/dev/null | awk '/Physical footprint:/ {print $3; exit}')
+          echo "RSS=${RSS} KB, physical footprint=${FP}"
           kill "$PID" || true
-          test "$RSS" -lt 61440
+          KB=$(echo "$FP" | awk '/K$/ {sub("K",""); print int($1)} /M$/ {sub("M",""); print int($1*1024)} /G$/ {sub("G",""); print int($1*1048576)}')
+          echo "footprint=${KB} KB"
+          test -n "$KB" && test "$KB" -lt 6144
 
       - name: Self-update E2E (0.0.0-ci bundle → latest release)
         run: |
