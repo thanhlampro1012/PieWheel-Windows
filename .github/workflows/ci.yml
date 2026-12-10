@@ -123,6 +123,22 @@ jobs:
           cat "$OUT/e2e.txt"
           grep -q " 0 FAIL" "$OUT/e2e.txt"
 
+      - name: Self-update E2E (0.0.0-ci bundle → latest release)
+        run: |
+          U="$RUNNER_TEMP/upd"; rm -rf "$U"; mkdir -p "$U"
+          ditto dist/PieWheel.app "$U/PieWheel.app"
+          perl -e 'alarm 180; exec @ARGV' "$U/PieWheel.app/Contents/MacOS/piewheel" --update-now
+          sleep 3
+          NEW=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$U/PieWheel.app/Contents/Info.plist")
+          LATEST=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)
+          echo "installed=$NEW latest=$LATEST"
+          test "v$NEW" = "$LATEST"
+          test ! -e "$U/PieWheel.app.old"
+          codesign --verify "$U/PieWheel.app"
+          pkill -f "$U/PieWheel.app" || true
+        env:
+          GH_TOKEN: ${{ github.token }}
+
       - name: Upload self-test screenshots
         if: always()
         uses: actions/upload-artifact@v4

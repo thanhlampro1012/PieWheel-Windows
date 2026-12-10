@@ -472,3 +472,8 @@ pub fn focused_text(pid: i32) -> Option<String> {
         out
     }
 }
+
+/// Đặt chuỗi trong nháy đơn cho `/bin/sh`.
+pub fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}

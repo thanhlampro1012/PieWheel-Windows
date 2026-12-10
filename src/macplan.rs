@@ -523,6 +523,30 @@ pub fn latest_tag(json: &str) -> Option<String> {
     v.get("tag_name")?.as_str().map(str::to_string)
 }
 
+/// File `.zip` bản macOS trong JSON release: (url, kích thước, sha256 hex).
+pub fn mac_asset(json: &str) -> Option<(String, u64, String)> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    v.get("assets")?.as_array()?.iter().find_map(|a| {
+        let name = a.get("name")?.as_str()?.to_ascii_lowercase();
+        if !(name.contains("macos") && name.ends_with(".zip")) {
+            return None;
+        }
+        let url = a.get("browser_download_url")?.as_str()?.to_string();
+        let size = a.get("size")?.as_u64()?;
+        let sha = a
+            .get("digest")?
+            .as_str()?
+            .strip_prefix("sha256:")?
+            .to_ascii_lowercase();
+        (sha.len() == 64 && url.starts_with("https://")).then_some((url, size, sha))
+    })
+}
+
+/// Thư mục `.app` chứa file chạy (`…/PieWheel.app/Contents/MacOS/piewheel` → `…/PieWheel.app`).
+pub fn bundle_of(exe: &str) -> Option<&str> {
+    exe.find(".app/Contents/MacOS/").map(|i| &exe[..i + 4])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -641,6 +665,31 @@ mod tests {
             Some("v2.6.0")
         );
         assert_eq!(latest_tag("{}"), None);
+    }
+
+    #[test]
+    fn mac_asset_and_bundle() {
+        let j = r#"{"tag_name":"v2.6.0","assets":[
+          {"name":"PieWheel-Windows-v2.6.0-x64.exe","size":1,"browser_download_url":"https://x/w.exe","digest":"sha256:aa"},
+          {"name":"PieWheel-macOS-v2.6.0-universal.zip","size":714696,
+           "browser_download_url":"https://github.com/o/r/releases/download/v2.6.0/m.zip",
+           "digest":"sha256:C86E4952EFE548C3C032D235AE86749041F011248CB52D7BC2E37E9B333E4AA8"}]}"#;
+        let (url, size, sha) = mac_asset(j).unwrap();
+        assert!(url.ends_with("m.zip"));
+        assert_eq!(size, 714696);
+        assert_eq!(&sha[..6], "c86e49");
+        // Thiếu digest → không cập nhật mù.
+        assert_eq!(
+            mac_asset(
+                r#"{"assets":[{"name":"PieWheel-macOS.zip","size":1,"browser_download_url":"https://a"}]}"#
+            ),
+            None
+        );
+        assert_eq!(
+            bundle_of("/Applications/PieWheel.app/Contents/MacOS/piewheel"),
+            Some("/Applications/PieWheel.app")
+        );
+        assert_eq!(bundle_of("/usr/local/bin/piewheel"), None);
     }
 
     #[test]

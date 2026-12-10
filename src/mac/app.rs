@@ -1764,23 +1764,127 @@ fn check_update(vi: bool) {
         else {
             return;
         };
-        let Some(tag) = macplan::latest_tag(&String::from_utf8_lossy(&out.stdout)) else {
+        let json = String::from_utf8_lossy(&out.stdout).into_owned();
+        let Some(tag) = macplan::latest_tag(&json) else {
             return;
         };
-        if macplan::is_newer(&tag, VERSION) {
-            if let Ok(mut g) = NEW_VERSION.lock() {
-                *g = Some(tag.clone());
+        if !macplan::is_newer(&tag, VERSION) {
+            return;
+        }
+        if let Ok(mut g) = NEW_VERSION.lock() {
+            *g = Some(tag.clone());
+        }
+        match self_update(&json) {
+            Ok(()) => {
+                sys::notify(
+                    "PieWheel",
+                    &if vi {
+                        format!("Đã cập nhật lên {tag}. Nếu snap/Text Tools không chạy, hãy bật lại PieWheel trong Accessibility.")
+                    } else {
+                        format!("Updated to {tag}. If snapping stops working, re-enable PieWheel under Accessibility.")
+                    },
+                );
+                std::process::exit(0);
             }
-            sys::notify(
-                "PieWheel",
-                &if vi {
-                    format!("Có bản mới {tag} — mở icon trên thanh menu để tải.")
-                } else {
-                    format!("{tag} is available — open the menu bar icon to download.")
-                },
-            );
+            Err(e) => {
+                log_line(&format!("macOS: tự cập nhật không được ({e}) → chỉ báo"));
+                sys::notify(
+                    "PieWheel",
+                    &if vi {
+                        format!("Có bản mới {tag} — mở icon trên thanh menu để tải.")
+                    } else {
+                        format!("{tag} is available — open the menu bar icon to download.")
+                    },
+                );
+            }
         }
     });
+}
+
+/// Tải `.zip` bản mới, so kích thước + SHA-256 với GitHub, giải nén, thay `PieWheel.app`
+/// rồi mở bản mới. Bước nào sai thì giữ nguyên bản cũ.
+fn self_update(json: &str) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = exe.to_string_lossy().into_owned();
+    let bundle = macplan::bundle_of(&exe)
+        .ok_or("không chạy từ PieWheel.app")?
+        .to_string();
+    let (url, size, sha) = macplan::mac_asset(json).ok_or("release không có file macOS")?;
+    let dir = sys::temp_dir().join("update");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let zip = dir.join("PieWheel.zip");
+    let ok = std::process::Command::new("/usr/bin/curl")
+        .args(["-fsSL", "-m", "300", "-o"])
+        .arg(&zip)
+        .arg(&url)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !ok {
+        return Err("tải lỗi".into());
+    }
+    let got = std::fs::metadata(&zip).map(|m| m.len()).unwrap_or(0);
+    if got != size {
+        return Err(format!("sai kích thước {got} ≠ {size}"));
+    }
+    let out = std::process::Command::new("/usr/bin/shasum")
+        .args(["-a", "256"])
+        .arg(&zip)
+        .output()
+        .map_err(|e| e.to_string())?;
+    let hash = String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if hash != sha {
+        return Err("sai SHA-256".into());
+    }
+    let unz = dir.join("new");
+    let ok = std::process::Command::new("/usr/bin/ditto")
+        .args(["-x", "-k"])
+        .arg(&zip)
+        .arg(&unz)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    let new_app = unz.join("PieWheel.app");
+    if !ok || !new_app.join("Contents/MacOS/piewheel").exists() {
+        return Err("giải nén lỗi".into());
+    }
+    // Đổi chỗ: bản cũ → .old, bản mới vào đúng chỗ; lỗi thì trả bản cũ về.
+    let old = format!("{bundle}.old");
+    let _ = std::fs::remove_dir_all(&old);
+    std::fs::rename(&bundle, &old).map_err(|e| format!("không ghi được {bundle}: {e}"))?;
+    if let Err(e) = std::process::Command::new("/usr/bin/ditto")
+        .arg(&new_app)
+        .arg(&bundle)
+        .status()
+    {
+        let _ = std::fs::rename(&old, &bundle);
+        return Err(e.to_string());
+    }
+    if !std::path::Path::new(&bundle)
+        .join("Contents/MacOS/piewheel")
+        .exists()
+    {
+        let _ = std::fs::remove_dir_all(&bundle);
+        let _ = std::fs::rename(&old, &bundle);
+        return Err("chép bản mới lỗi".into());
+    }
+    let _ = std::fs::remove_file(pid_path());
+    let script = format!(
+        "sleep 1; /usr/bin/open -n {}; rm -rf {}",
+        sys::sh_quote(&bundle),
+        sys::sh_quote(&old)
+    );
+    std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(script)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Menu Edit ẩn để ⌘C / ⌘V / ⌘A / ⌘Z / ⌘W dùng được trong cửa sổ Cài đặt.
@@ -1851,6 +1955,26 @@ pub fn run() {
     if !self_test_mode && already_running() {
         eprintln!("PieWheel đang chạy rồi.");
         return;
+    }
+    // Cập nhật ngay (E2E tự cập nhật trên CI): tải release mới nhất, kiểm tra, thay bundle.
+    if has("--update-now") {
+        let repo = env!("CARGO_PKG_REPOSITORY").trim_start_matches("https://github.com/");
+        let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+        let json = std::process::Command::new("/usr/bin/curl")
+            .args(["-fsSL", "-m", "30", "-H", "User-Agent: PieWheel", &url])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        match self_update(&json) {
+            Ok(()) => {
+                println!("update ok");
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("update failed: {e}");
+                std::process::exit(1);
+            }
+        }
     }
     if let Some(d) = args.iter().find_map(|a| a.strip_prefix("--data=")) {
         std::env::set_var("PIEWHEEL_DATA", d);
