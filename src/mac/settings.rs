@@ -10,7 +10,7 @@ use crate::theme;
 use std::cell::RefCell;
 use std::ffi::c_void;
 
-const W: f64 = 980.0;
+const W: f64 = 1010.0;
 const H: f64 = 560.0;
 /// Số hàng hành động hiện được cho 1 profile.
 pub const MAX_ROWS: usize = 10;

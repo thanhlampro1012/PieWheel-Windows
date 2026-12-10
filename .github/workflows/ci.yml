@@ -123,6 +123,19 @@ jobs:
           cat "$OUT/e2e.txt"
           grep -q " 0 FAIL" "$OUT/e2e.txt"
 
+      - name: Idle memory (wheel hidden, 15 s after launch)
+        run: |
+          D="$RUNNER_TEMP/pwidle"; mkdir -p "$D"
+          echo '{"check_updates": false}' > "$D/config.json"
+          open -n dist/PieWheel.app --args --data="$D"
+          sleep 15
+          PID=$(pgrep -f "dist/PieWheel.app/Contents/MacOS/piewheel" | head -1)
+          RSS=$(ps -o rss= -p "$PID" | tr -d ' ')
+          FOOT=$(footprint -p "$PID" 2>/dev/null | grep -i "phys_footprint:" | head -1 || true)
+          echo "RSS=${RSS} KB ${FOOT}"
+          kill "$PID" || true
+          test "$RSS" -lt 61440
+
       - name: Self-update E2E (0.0.0-ci bundle → latest release)
         run: |
           U="$RUNNER_TEMP/upd"; rm -rf "$U"; mkdir -p "$U"
