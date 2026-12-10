@@ -182,14 +182,9 @@ pub fn petal(
 }
 
 /// Dòng phụ dưới nhãn cánh.
-pub fn sublabel(slot: Slot, vi: bool) -> Option<&'static str> {
+pub fn sublabel(slot: Slot, _vi: bool) -> Option<&'static str> {
     match slot {
         Slot::SnapLens => Some("OCR · QR"),
-        Slot::TextTools => Some(if vi {
-            "chữ đang chọn"
-        } else {
-            "selection"
-        }),
         _ => None,
     }
 }
@@ -494,6 +489,32 @@ pub fn next_screen(cur: &Rect, screens: &[Rect]) -> Option<Rect> {
     Some(screens[(i + 1) % screens.len()])
 }
 
+// ---------------------------------------------------------------------------
+// Cập nhật
+// ---------------------------------------------------------------------------
+
+/// `"v2.10.0"` → (2, 10, 0). Phần không phải số bị bỏ (`"2.5.0-ci"` → (2, 5, 0)).
+pub fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
+    let s = s.trim().trim_start_matches(['v', 'V']);
+    let mut it = s.split(['.', '-', '+']).map(|p| p.parse::<u32>());
+    Some((
+        it.next()?.ok()?,
+        it.next()?.ok()?,
+        it.next().and_then(|x| x.ok()).unwrap_or(0),
+    ))
+}
+
+/// Bản `latest` trên GitHub có mới hơn bản đang chạy không.
+pub fn is_newer(latest: &str, current: &str) -> bool {
+    matches!((parse_version(latest), parse_version(current)), (Some(a), Some(b)) if a > b)
+}
+
+/// Tên bản mới trong JSON `releases/latest` của GitHub (`tag_name`).
+pub fn latest_tag(json: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    v.get("tag_name")?.as_str().map(str::to_string)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -597,6 +618,21 @@ mod tests {
         }
         assert_eq!(hotkey_label("Ctrl+Alt+Space"), "⌃⌥Space");
         assert_eq!(hotkey_label("Alt+Q"), "⌥Q");
+    }
+
+    #[test]
+    fn versions_compare() {
+        assert!(is_newer("v2.10.0", "2.9.9"));
+        assert!(is_newer("v3.0", "2.99.1"));
+        assert!(!is_newer("v2.5.0", "2.5.0"));
+        assert!(!is_newer("v2.4.9", "2.5.0"));
+        assert!(!is_newer("garbage", "2.5.0"));
+        assert_eq!(parse_version("2.5.0-ci"), Some((2, 5, 0)));
+        assert_eq!(
+            latest_tag(r#"{"tag_name":"v2.6.0","name":"x"}"#).as_deref(),
+            Some("v2.6.0")
+        );
+        assert_eq!(latest_tag("{}"), None);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 # PieWheel
 
-**Radial menu native cho Windows 10/11: Giữ CapsLock → Hất chuột → Thả**
+**Radial menu native cho Windows 10/11 và macOS: Giữ phím → Hất chuột → Thả**
 *Snap cửa sổ · SnapLens OCR/QR · Text Tools · Nộp bài 1 chạm · Vòng phụ · Profiles · Kết hợp Dynamic Island*
 
 <p>
@@ -11,6 +11,7 @@
   </a>
   <img src="https://img.shields.io/badge/License-GPL--3.0-ef4444" alt="License GPL-3.0" />
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078d4" alt="Windows 10/11" />
+  <img src="https://img.shields.io/badge/Platform-macOS%2011%2B-555555" alt="macOS 11+" />
 </p>
 
 </div>
@@ -120,6 +121,38 @@ Nếu đang chạy [Dynamic-Island-Windows](https://github.com/thanhlampro1012/D
 - **Báo lỗi:** sự cố (crash) được ghi vào `%APPDATA%\PieWheel\piewheel.log` kèm vị trí lỗi; menu khay → *Nhật ký PieWheel* để mở và gửi kèm khi báo lỗi.
 - Cấu hình đầy đủ: `%APPDATA%\PieWheel\config.json` (menu khay → *Mở config.json*).
 
+## macOS
+
+Bản macOS dùng chung lõi logic với bản Windows (chọn cánh, vòng phụ, snap, Text Tools, QR, profile), giao diện vẽ bằng **AppKit + CoreGraphics + CoreText** (không thêm thư viện ngoài).
+
+**Cài đặt:**
+1. Tải `PieWheel-macOS-v<version>-universal.zip` ở mục **Releases** (chạy được trên cả Apple Silicon lẫn Intel), giải nén rồi kéo **PieWheel.app** vào *Applications*.
+2. App chưa được Apple công chứng (notarize) nên lần đầu: **chuột phải → Open → Open**.
+3. Khi được hỏi, cấp quyền **Accessibility** (để snap cửa sổ và gửi phím tắt). Nếu muốn dùng SnapLens, cấp thêm quyền **Screen Recording**. Cả hai đều có lối tắt trong menu của icon trên thanh menu.
+
+**Cách dùng:** giữ **`⌥Q`** (Option+Q), hất chuột về một cánh, rồi thả `Q`. Có thể đổi sang `⌥Space`, `⌃⌥Space` hoặc ``⌥` `` trong menu.
+
+| Cánh | macOS | Vòng phụ |
+| :---: | :--- | :--- |
+| **12h** | Phóng to cửa sổ (lấp vùng làm việc) | Giữa · Màn hình kế · Thu nhỏ |
+| **2h** | **SnapLens**: kéo chọn vùng → đọc QR, nếu không có QR thì OCR (Vision, tiếng Việt + Anh) → copy chữ | Chụp ảnh vào clipboard · Lịch sử 10 kết quả |
+| **3h / 9h** | Chia nửa phải / trái (hất lặp lại → 1/4 → màn hình kề) | 1/3 · 2/3 · Giữa · Phóng to/Thu nhỏ |
+| **10h** | Text Tools cho chữ đang chọn: Dán thuần · HOA/thường · Bỏ dấu · Format JSON | Chọn thẳng từng chế độ |
+| **6h** | Theo app: **Finder** → Copy path · **Trình duyệt** → Copy link tab · **VS Code** → Format · App khác → Mission Control | Terminal · Link Markdown · Command Palette |
+
+**Menu trên thanh menu** gồm: phím kích hoạt, chế độ Text Tools, profile, màu nhấn, ngôn ngữ, lịch sử SnapLens, hướng dẫn sử dụng, cấp quyền, khởi động cùng máy, sửa `config.json`.
+
+Profile dùng chung định dạng với Windows. Trên Mac:
+- `apps` nhận bundle id (`com.apple.Safari`) hoặc tên app (`Safari`).
+- Phím `Win` = `⌘`, viết `Cmd+…` hay `Option+…` đều được.
+
+Dữ liệu được lưu tại `~/Library/Application Support/PieWheel/`.
+
+**Hạn chế so với Windows:**
+- macOS không cho ghim hay làm mờ cửa sổ của app khác, nên cánh 12h đổi thành Phóng to.
+- Bản macOS chưa có: Nộp bài, Studio, Dynamic Island, tự cập nhật (chỉ báo khi có bản mới).
+- RAM khi ẩn khoảng 15–25 MB vì AppKit nặng hơn Win32.
+
 ## Build từ source
 
 ```powershell
@@ -137,6 +170,14 @@ Start-Process target\release\piewheel.exe -ArgumentList "--self-test" -Wait   # 
 Start-Process target\release\piewheel.exe -ArgumentList "--soak" -Wait        # bắt rò rỉ GDI/USER sau 30 lần mở Studio
 powershell -File scripts\studio_e2e.ps1 -Shots                                 # E2E Studio trên config tạm
 powershell -File scripts\install_e2e.ps1                                       # cài → gỡ → cài lại → tự cập nhật (đóng PieWheel đang chạy)
+```
+
+macOS (cần Xcode Command Line Tools):
+
+```bash
+cargo test && cargo clippy --all-targets -- -D warnings
+bash scripts/macos_bundle.sh 2.5.0 dist        # → dist/PieWheel.app + zip (universal, ký ad-hoc)
+dist/PieWheel.app/Contents/MacOS/piewheel --self-test --shot=/tmp/wheel.png
 ```
 
 Cờ dev khác: `--preview-sub` (`--preview-sub=6h`), `--studio` (`--studio=profiles`), `--overlay=lens`, `--crash-test=panic|av` (kiểm tra ghi log sự cố), `--install` (cài không hỏi), `--uninstall [--quiet]`, `--update-now --pretend-version=0.0.1` (thử tự cập nhật).

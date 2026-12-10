@@ -19,6 +19,8 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Kết quả SnapLens gần nhất (chỉ trong RAM).
 static HISTORY: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 const HISTORY_MAX: usize = 10;
+/// Bản mới trên GitHub (tag) nếu có.
+static NEW_VERSION: Mutex<Option<String>> = Mutex::new(None);
 
 // Tag menu.
 const TAG_TUTORIAL: isize = 1;
@@ -28,6 +30,7 @@ const TAG_CONFIG: isize = 4;
 const TAG_FOLDER: isize = 5;
 const TAG_HISTORY: isize = 6;
 const TAG_SCREEN: isize = 7;
+const TAG_UPDATE: isize = 8;
 const TAG_QUIT: isize = 9;
 const TAG_LANG_VI: isize = 10;
 const TAG_LANG_EN: isize = 11;
@@ -925,6 +928,15 @@ fn fill_menu(a: &App, menu: Id) {
         let _: () = send(menu, "removeAllItems");
     }
     add_item(menu, tg, &format!("PieWheel {VERSION}"), 0, false);
+    if let Some(v) = NEW_VERSION.lock().ok().and_then(|g| g.clone()) {
+        add_item(
+            menu,
+            tg,
+            &format!("⬆ {} {v}…", t("Tải bản mới", "Download")),
+            TAG_UPDATE,
+            false,
+        );
+    }
     add_item(
         menu,
         tg,
@@ -1136,6 +1148,9 @@ fn on_menu(tag: isize) {
                 sys::open(&[&d.to_string_lossy()]);
             }
             TAG_HISTORY => history = true,
+            TAG_UPDATE => {
+                sys::open(&[&format!("{}/releases/latest", env!("CARGO_PKG_REPOSITORY"))]);
+            }
             TAG_QUIT => {
                 let _ = std::fs::remove_file(pid_path());
                 std::process::exit(0);
@@ -1475,7 +1490,9 @@ fn self_test(a: &mut App, shot: Option<std::path::PathBuf>) -> i32 {
     let c = WINDOW_DIP / 2.0;
     check(alpha(c, c) > 200, "nút tâm có màu");
     check(alpha(c, c - 90.0) > 200, "cánh 12h có màu");
-    check(alpha(c - geometry::SUB_R, c) > 150, "chip vòng phụ có màu");
+    let ang = geometry::chip_angles(Slot::SnapLeft.angle(), a.chips.len())[0];
+    let (chx, chy) = geometry::polar(c, c, geometry::SUB_R, ang);
+    check(alpha(chx, chy) > 150, "chip vòng phụ có màu");
     check(alpha(4.0, WINDOW_DIP - 4.0) == 0, "góc dưới trong suốt");
     if let Some(p) = &shot {
         check(draw::save_png(img, p), "ghi PNG");
@@ -1523,6 +1540,37 @@ fn self_test(a: &mut App, shot: Option<std::path::PathBuf>) -> i32 {
         if ok { "OK" } else { "LỖI" }
     ));
     code
+}
+
+/// Đọc bản mới nhất trên GitHub Releases (chỉ đọc số phiên bản, không gửi dữ liệu cá nhân).
+fn check_update(vi: bool) {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(30));
+        let repo = env!("CARGO_PKG_REPOSITORY").trim_start_matches("https://github.com/");
+        let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+        let Ok(out) = std::process::Command::new("/usr/bin/curl")
+            .args(["-fsSL", "-m", "20", "-H", "User-Agent: PieWheel", &url])
+            .output()
+        else {
+            return;
+        };
+        let Some(tag) = macplan::latest_tag(&String::from_utf8_lossy(&out.stdout)) else {
+            return;
+        };
+        if macplan::is_newer(&tag, VERSION) {
+            if let Ok(mut g) = NEW_VERSION.lock() {
+                *g = Some(tag.clone());
+            }
+            sys::notify(
+                "PieWheel",
+                &if vi {
+                    format!("Có bản mới {tag} — mở icon trên thanh menu để tải.")
+                } else {
+                    format!("{tag} is available — open the menu bar icon to download.")
+                },
+            );
+        }
+    });
 }
 
 /// Ghi bộ PNG cho `iconutil` (đóng gói `.app`).
@@ -1639,6 +1687,9 @@ pub fn run() {
             if !sys::ax_trusted(false) {
                 sys::ax_trusted(true);
             }
+        }
+        if !self_test_mode && app.cfg.check_updates {
+            check_update(app.vi());
         }
         APP.with(|a| *a.borrow_mut() = Some(app));
         let _: () = send(nsapp, "run");
