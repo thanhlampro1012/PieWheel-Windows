@@ -270,6 +270,7 @@ pub fn last_folder(log: &Path) -> Option<PathBuf> {
 }
 
 /// Tên nộp bài theo mẫu chung (để xem trước). `None` nếu mẫu cần MSSV mà chưa cài.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn preview_name(cfg: &crate::config::AppConfig) -> Option<String> {
     if cfg.mssv.trim().is_empty() && cfg.submit_template.contains("{MSSV}") {
         return None;
@@ -279,6 +280,7 @@ pub fn preview_name(cfg: &crate::config::AppConfig) -> Option<String> {
 }
 
 /// Cả luồng nộp bài (dùng cho macOS): mẫu tên theo thư mục → kiểm tra → đổi tên/sao chép → ghi nhật ký.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn submit_all(
     cfg: &crate::config::AppConfig,
     paths: &[PathBuf],

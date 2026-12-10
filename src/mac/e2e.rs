@@ -241,6 +241,24 @@ fn run(dir: &Path) -> i32 {
         }
     }
 
+    // 6. RAM khi vòng tròn ẩn (resident set, KB).
+    let rss = std::process::Command::new("/bin/ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .ok()
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .parse::<u64>()
+                .ok()
+        })
+        .unwrap_or(0);
+    r.check(
+        "memory",
+        rss > 0 && rss < 120_000,
+        &format!("RSS {:.1} MB", rss as f64 / 1024.0),
+    );
+
     let summary = format!(
         "{}\n{} bước, {} FAIL\n",
         r.lines.join("\n"),
