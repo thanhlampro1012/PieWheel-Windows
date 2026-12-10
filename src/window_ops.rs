@@ -253,6 +253,18 @@ fn all_work_areas() -> Vec<Rect> {
 
 /// Snap cửa sổ sang trái/phải theo chu kỳ trong `layout::next_snap`.
 pub fn snap(hwnd: HWND, side: Side) {
+    move_frame(hwnd, |frame, work| {
+        layout::next_snap(side, frame, work, &all_work_areas())
+    });
+}
+
+/// Đặt cửa sổ vào vị trí cố định (1/3, 2/3, giữa) trên màn hình đang chứa nó.
+pub fn place(hwnd: HWND, p: layout::Place) {
+    move_frame(hwnd, |_, work| layout::place(work, p));
+}
+
+/// Đổi khung nhìn thấy của cửa sổ thành `target(khung hiện tại, vùng làm việc)`.
+fn move_frame(hwnd: HWND, target: impl FnOnce(&Rect, &Rect) -> Rect) {
     unsafe {
         if IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_RESTORE);
@@ -278,8 +290,7 @@ pub fn snap(hwnd: HWND, side: Side) {
         let Some(mi) = monitor_info(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)) else {
             return;
         };
-        let monitors = all_work_areas();
-        let t = layout::next_snap(side, &to_rect(fr), &to_rect(mi.rcWork), &monitors);
+        let t = target(&to_rect(fr), &to_rect(mi.rcWork));
         let (x, y, w, h) = (
             t.left - ml,
             t.top - mt,

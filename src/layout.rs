@@ -48,6 +48,39 @@ pub enum Side {
 
 const TOL: i32 = 10;
 
+/// Vị trí cố định chọn từ chip vòng phụ cánh 9h / 3h.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// 1/3 màn hình về phía `Side`.
+    Third(Side),
+    /// 2/3 màn hình về phía `Side`.
+    TwoThirds(Side),
+    /// Giữa màn hình (60% × 80%).
+    Center,
+}
+
+/// Khung đích của `p` trong vùng làm việc `work`.
+pub fn place(work: &Rect, p: Place) -> Rect {
+    let (w, h) = (work.width(), work.height());
+    let part = |side: Side, num: i32| {
+        let pw = w * num / 3;
+        match side {
+            Side::Left => Rect::new(work.left, work.top, work.left + pw, work.bottom),
+            Side::Right => Rect::new(work.right - pw, work.top, work.right, work.bottom),
+        }
+    };
+    match p {
+        Place::Third(s) => part(s, 1),
+        Place::TwoThirds(s) => part(s, 2),
+        Place::Center => {
+            let (cw, ch) = (w * 3 / 5, h * 4 / 5);
+            let l = work.left + (w - cw) / 2;
+            let t = work.top + (h - ch) / 2;
+            Rect::new(l, t, l + cw, t + ch)
+        }
+    }
+}
+
 fn half(work: &Rect, side: Side) -> Rect {
     let mid = work.left + work.width() / 2;
     match side {
@@ -134,6 +167,28 @@ mod tests {
         let bottom_left = Rect::new(0, 520, 960, 1040);
         let r = next_snap(Side::Left, &bottom_left, &MAIN, &mons);
         assert_eq!(r, Rect::new(-640, 0, 0, 984));
+    }
+
+    #[test]
+    fn fixed_places() {
+        assert_eq!(
+            place(&MAIN, Place::Third(Side::Left)),
+            Rect::new(0, 0, 640, 1040)
+        );
+        assert_eq!(
+            place(&MAIN, Place::TwoThirds(Side::Right)),
+            Rect::new(640, 0, 1920, 1040)
+        );
+        assert_eq!(
+            place(&MAIN, Place::Third(Side::Right)),
+            Rect::new(1280, 0, 1920, 1040)
+        );
+        let c = place(&MAIN, Place::Center);
+        assert_eq!((c.width(), c.height()), (1152, 832));
+        assert_eq!((c.left + c.right) / 2, 960);
+        // Màn hình phụ toạ độ âm.
+        let t = place(&LEFT_MON, Place::TwoThirds(Side::Left));
+        assert_eq!(t, Rect::new(-1280, 0, -427, 984));
     }
 
     #[test]

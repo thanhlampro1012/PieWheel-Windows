@@ -80,6 +80,8 @@ pub struct WheelView<'a> {
     pub pinned: bool,
     /// Cánh nào đang dùng được trong ngữ cảnh hiện tại.
     pub available: [bool; 6],
+    /// Gợi ý hướng dẫn lần đầu (dải trên cùng cửa sổ, không đè vòng phụ).
+    pub hint: Option<&'a str>,
 }
 
 pub struct Renderer {
@@ -642,6 +644,34 @@ impl Renderer {
                     DEAD_ZONE * 2.0 - 10.0,
                     12.0,
                     theme::FG_MUTED.with_alpha(op * 0.9),
+                );
+            }
+
+            // Dải gợi ý hướng dẫn: mép trên cửa sổ, trên chip 12h (chip cao nhất ở y ≈ 38 DIP).
+            if let Some(hint) = v.hint {
+                self.set_transform(1.0, c, 18.0);
+                let rr = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: -205.0,
+                        top: -13.0,
+                        right: 205.0,
+                        bottom: 13.0,
+                    },
+                    radiusX: 13.0,
+                    radiusY: 13.0,
+                };
+                self.set(theme::accent().mix(theme::BG, 0.35).with_alpha(0.97 * op));
+                self.dc.FillRoundedRectangle(&rr, &self.brush);
+                self.set(theme::accent().with_alpha(op));
+                self.dc.DrawRoundedRectangle(&rr, &self.brush, 1.0, None);
+                self.text(
+                    hint,
+                    &self.fmt_label,
+                    0.0,
+                    0.0,
+                    396.0,
+                    24.0,
+                    Rgba::hex(0xffffff, op),
                 );
             }
 

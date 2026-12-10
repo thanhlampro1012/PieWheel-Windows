@@ -186,6 +186,16 @@ pub fn slot_icon(slot: Slot) -> &'static str {
 
 pub const CANCEL_ICON: &str = "\u{E711}";
 
+/// Icon cánh chính khi được thay bằng hành động riêng (theo loại: phím / URL / mở / chạy).
+pub fn kind_icon(kind: &str) -> &'static str {
+    match kind {
+        "keys" => "\u{E765}",
+        "url" => "\u{E774}",
+        "open" => "\u{E8B7}",
+        _ => "\u{E756}",
+    }
+}
+
 pub fn slot_label(slot: Slot, vi: bool) -> &'static str {
     match (slot, vi) {
         (Slot::Pin, true) => "Ghim nổi",
@@ -244,10 +254,17 @@ mod tests {
         assert!(set_accent(0xff7b72), "Tự động → theo màu Island");
         assert_eq!(accent_rgb(), 0xff7b72);
         assert!(set_user_accent(Some(0x34d399)));
-        assert!(!set_accent(0x123456), "đã chọn màu → Island đổi không ảnh hưởng");
+        assert!(
+            !set_accent(0x123456),
+            "đã chọn màu → Island đổi không ảnh hưởng"
+        );
         assert_eq!(accent_rgb(), 0x34d399);
         assert!(set_user_accent(None));
-        assert_eq!(accent_rgb(), 0x123456, "về Tự động → lấy lại màu Island mới nhất");
+        assert_eq!(
+            accent_rgb(),
+            0x123456,
+            "về Tự động → lấy lại màu Island mới nhất"
+        );
         set_accent(0x539bf5);
     }
 

@@ -27,6 +27,10 @@ pub struct CustomAction {
     /// Tham số cho `run`.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub args: String,
+    /// `true` = thay luôn cánh chính ở `slot` (thả trên cánh là chạy hành động này)
+    /// thay vì chỉ hiện thành chip ở vòng phụ.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub main: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
@@ -44,7 +48,7 @@ fn act(label: &str, slot: &str, kind: &str, value: &str) -> CustomAction {
         slot: slot.into(),
         kind: kind.into(),
         value: value.into(),
-        args: String::new(),
+        ..Default::default()
     }
 }
 
@@ -104,6 +108,48 @@ pub fn slot_of(s: &str) -> Option<Slot> {
         "9h" | "9" => Some(Slot::SnapLeft),
         "10h" | "10" => Some(Slot::TextTools),
         _ => None,
+    }
+}
+
+/// Hành động thay cánh chính `slot` của profile `profile` (hàng đầu tiên có `main`).
+pub fn main_action(list: &[Profile], profile: usize, slot: Slot) -> Option<(usize, &CustomAction)> {
+    list.get(profile)?
+        .actions
+        .iter()
+        .enumerate()
+        .find(|(_, a)| {
+            a.main
+                && slot_of(&a.slot) == Some(slot)
+                && !blank(a)
+                && KINDS.contains(&a.kind.as_str())
+        })
+}
+
+/// Bật / tắt `main` cho hàng `row`; mỗi cánh chỉ giữ 1 hàng `main` (tắt các hàng cùng cánh).
+pub fn toggle_main(actions: &mut [CustomAction], row: usize) {
+    let Some(a) = actions.get(row) else {
+        return;
+    };
+    let on = !a.main;
+    let slot = slot_of(&a.slot);
+    for (i, b) in actions.iter_mut().enumerate() {
+        if i == row {
+            b.main = on;
+        } else if on && slot_of(&b.slot) == slot {
+            b.main = false;
+        }
+    }
+}
+
+/// Sau khi đổi cánh của hàng `row`: nếu hàng đang `main` thì bỏ `main` ở hàng khác cùng cánh mới.
+pub fn fix_main_after_slot_change(actions: &mut [CustomAction], row: usize) {
+    if actions.get(row).is_some_and(|a| a.main) {
+        let slot = slot_of(&actions[row].slot);
+        for (i, b) in actions.iter_mut().enumerate() {
+            if i != row && slot_of(&b.slot) == slot {
+                b.main = false;
+            }
+        }
     }
 }
 
@@ -252,6 +298,7 @@ pub fn clean(list: &[Profile]) -> Vec<Profile> {
                         kind: a.kind.trim().to_string(),
                         value: a.value.trim().to_string(),
                         args: a.args.trim().to_string(),
+                        main: a.main,
                     };
                     if a.kind == "url" && !has_scheme(&a.value) {
                         a.value = format!("https://{}", a.value);
@@ -409,6 +456,49 @@ pub fn import(path: &Path) -> Result<Vec<Profile>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn main_action_one_per_slot() {
+        let mut list = defaults();
+        let acts = &mut list[0].actions;
+        acts.push(act("B", "6h", "url", "b.vn"));
+        // "Google Dịch" (hàng 0) và "B" (hàng 2) cùng cánh 6h.
+        toggle_main(acts, 0);
+        assert!(acts[0].main);
+        toggle_main(acts, 2);
+        assert!(
+            !acts[0].main && acts[2].main,
+            "bật hàng mới tắt hàng cũ cùng cánh"
+        );
+        assert_eq!(main_action(&list, 0, Slot::Smart).map(|(i, _)| i), Some(2));
+        assert_eq!(main_action(&list, 0, Slot::Pin), None);
+        assert_eq!(main_action(&list, 9, Slot::Smart), None);
+        // Đổi cánh hàng 0 sang 6h khi nó đang main → hàng 2 mất main.
+        let acts = &mut list[0].actions;
+        acts[0].slot = "3h".into();
+        toggle_main(acts, 0);
+        acts[0].slot = "6h".into();
+        fix_main_after_slot_change(acts, 0);
+        assert!(acts[0].main && !acts[2].main);
+        toggle_main(acts, 0);
+        assert!(!acts[0].main);
+    }
+
+    #[test]
+    fn main_flag_roundtrips_and_stays_compact() {
+        let mut a = act("X", "2h", "keys", "Ctrl+C");
+        let json = serde_json::to_string(&a).unwrap();
+        assert!(!json.contains("main"), "main=false không ghi ra file");
+        a.main = true;
+        let back: CustomAction = serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
+        assert!(back.main);
+        let cleaned = clean(&[Profile {
+            name: "p".into(),
+            apps: vec![],
+            actions: vec![a],
+        }]);
+        assert!(cleaned[0].actions[0].main);
+    }
 
     #[test]
     fn defaults_are_valid() {

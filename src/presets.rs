@@ -58,6 +58,7 @@ impl Preset {
             kind: self.kind.to_string(),
             value: self.value.to_string(),
             args: self.args.to_string(),
+            main: false,
         }
     }
 }

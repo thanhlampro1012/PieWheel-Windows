@@ -27,6 +27,10 @@ public class S {
 if (Test-Path $Dir) { Remove-Item -Recurse -Force $Dir }
 New-Item -ItemType Directory -Force $Dir | Out-Null
 $env:APPDATA = $Dir
+# Nhat ky nop bai mau cho tab Lich su.
+New-Item -ItemType Directory -Force (Join-Path $Dir "PieWheel") | Out-Null
+$log = '[{"time":"2026-12-01_0800","from":["C:\\x\\bai1.pdf"],"to":"C:\\x\\2212345.pdf"},{"time":"2026-12-09_0851","from":["C:\\x\\lab3.docx"],"to":"C:\\x\\2212345_NguyenVanA.docx","archived":"C:\\x\\_DaNop\\old.docx"}]'
+[IO.File]::WriteAllText((Join-Path $Dir "PieWheel\submissions_log.json"), $log)
 $p = Start-Process (Resolve-Path $Exe) -ArgumentList "--studio=profiles" -PassThru
 $h = [IntPtr]::Zero
 for ($i = 0; $i -lt 150 -and $h -eq [IntPtr]::Zero; $i++) {
@@ -58,7 +62,7 @@ function Key($hwnd, $vk) {
     Start-Sleep -Milliseconds 250
 }
 $ROW_Y = { param($i) 197 + $i * 34 }                  # tam hang hanh dong i
-function KindRow($i) { Click 401 (& $ROW_Y $i) }
+function KindRow($i) { Click 385 (& $ROW_Y $i) }
 function PickRow($i) { Click 600 (& $ROW_Y $i) }
 function Save { [S]::SendMessage($h, 0x0111, [IntPtr]1, [IntPtr]::Zero) | Out-Null }
 function Alive { [S]::FindWindow("PieWheelStudio", [NullString]::Value) -ne [IntPtr]::Zero }
@@ -97,6 +101,11 @@ Key ([S]::GetDlgItem($h, 301)) 0x0D                   # Enter
 Key ([S]::GetDlgItem($h, 211)) 0x09                   # Tab
 Key $h 0x20                                           # Space
 Shot "6_keyboard.png"
+Click 567 (& $ROW_Y 0)                                # cot sao hang 0 -> thay canh chinh
+Shot "7_star.png"
+Click 456 32                                          # tab Lich su
+Shot "8_history.png"
+Check (Alive) "Tab Lich su mo duoc"
 Save
 $p.WaitForExit(5000) | Out-Null
 Check ($p.HasExited -and $p.ExitCode -eq 0) "Luu xong thi dong cua so"
@@ -116,6 +125,8 @@ Check ($lock.kind -eq "run" -and $lock.value -eq "rundll32.exe" -and $lock.args 
 Check ($lock.slot -eq "9h") "Ban phim: Tab + Space doi canh (slot = $($lock.slot))"
 Check ($cfg.active_profile -eq 2) "Profile mac dinh dich theo khi xoa (active = $($cfg.active_profile))"
 Check (($pr[0].actions | Where-Object { $_.label -eq "" }).Count -eq 0) "Hang trong bi bo khi luu"
+Check ($pr[2].actions[0].main -eq $true) "Cot sao: hang 0 thay canh chinh"
+Check ((@($pr[0].actions | Where-Object { $_.main })).Count -eq 0) "Hang khac khong bi bat sao"
 
 if ($fails.Count -gt 0) { Write-Host "E2E FAIL ($($fails.Count))"; exit 1 }
 Write-Host "E2E OK"

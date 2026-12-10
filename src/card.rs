@@ -44,10 +44,28 @@ pub struct CardData {
     pub pin: Option<(Image, (i32, i32))>,
     /// Bảng bóc từ OCR → nút "Bảng" (Markdown ↔ CSV).
     pub table: Option<Vec<Vec<String>>>,
+    /// Lưu vào lịch sử SnapLens (chỉ trong RAM, mất khi thoát app).
+    pub remember: bool,
+}
+
+/// Số kết quả SnapLens giữ lại để xem lại.
+const HISTORY_MAX: usize = 10;
+
+/// 1 kết quả SnapLens đã copy (không giữ ảnh để tiết kiệm RAM).
+#[derive(Clone, Debug, PartialEq)]
+struct Entry {
+    title: String,
+    text: String,
+    url: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Btn {
+    /// Lịch sử: kết quả cũ hơn.
+    Older,
+    /// Lịch sử: kết quả mới hơn.
+    Newer,
+    Copy,
     Open,
     Translate,
     Pin,
@@ -69,6 +87,8 @@ struct Card {
     closing: bool,
     /// Đang hiện bảng dạng: 0 = chữ gốc, 1 = Markdown, 2 = CSV.
     table_fmt: u8,
+    /// Đang xem lịch sử: vị trí trong `HISTORY` (0 = mới nhất).
+    nav: Option<usize>,
 }
 
 impl Drop for Card {
@@ -82,6 +102,74 @@ impl Drop for Card {
 
 thread_local! {
     static CARD: RefCell<Option<Card>> = const { RefCell::new(None) };
+    static HISTORY: RefCell<std::collections::VecDeque<Entry>> =
+        const { RefCell::new(std::collections::VecDeque::new()) };
+}
+
+/// Bỏ đuôi "· đã copy" khỏi tiêu đề (trong lịch sử chưa copy lại).
+fn plain_title(t: &str) -> String {
+    t.replace(" · đã copy", "").replace(" · copied", "")
+}
+
+/// Thêm vào đầu lịch sử (bỏ bản trùng chữ, giữ tối đa `HISTORY_MAX`).
+fn push_history(list: &mut std::collections::VecDeque<Entry>, e: Entry) {
+    list.retain(|x| x.text != e.text);
+    list.push_front(e);
+    list.truncate(HISTORY_MAX);
+}
+
+pub fn history_len() -> usize {
+    HISTORY.with(|h| h.borrow().len())
+}
+
+/// Thẻ xem lại kết quả SnapLens gần nhất (◀ ▶ để duyệt, Copy để copy lại).
+pub fn show_history(at: (i32, i32), vi: bool) {
+    if history_len() == 0 {
+        let data = CardData {
+            title: if vi { "Lịch sử SnapLens" } else { "SnapLens history" }.into(),
+            text: if vi {
+                "Chưa có kết quả nào. Khoanh vùng bằng cánh 2h để OCR / đọc QR — 10 kết quả gần nhất sẽ hiện ở đây (chỉ lưu trong RAM)."
+            } else {
+                "Nothing yet. Use the 2 o'clock petal to OCR / read a QR code — the last 10 results show up here (kept in memory only)."
+            }
+            .into(),
+            at,
+            swatch: None,
+            url: false,
+            translate: false,
+            pin: None,
+            table: None,
+            remember: false,
+        };
+        return show_inner(data, vi, None);
+    }
+    show_entry(0, at, vi);
+}
+
+fn show_entry(i: usize, at: (i32, i32), vi: bool) {
+    let Some((e, n)) = HISTORY.with(|h| {
+        let h = h.borrow();
+        h.get(i).cloned().map(|e| (e, h.len()))
+    }) else {
+        return;
+    };
+    let data = CardData {
+        title: format!(
+            "{} {}/{n} · {}",
+            if vi { "Lịch sử" } else { "History" },
+            i + 1,
+            e.title
+        ),
+        translate: !e.url,
+        url: e.url,
+        text: e.text,
+        at,
+        swatch: None,
+        pin: None,
+        table: None,
+        remember: false,
+    };
+    show_inner(data, vi, Some(i));
 }
 
 /// `WM_MOUSELEAVE` (nằm trong feature Win32_UI_Controls — khai báo tay cho gọn).
@@ -101,6 +189,9 @@ fn with_card<R>(f: impl FnOnce(&mut Card) -> R) -> Option<R> {
 
 fn btn_label(b: Btn, vi: bool, table_fmt: u8) -> &'static str {
     match (b, vi) {
+        (Btn::Older, _) => "◀",
+        (Btn::Newer, _) => "▶",
+        (Btn::Copy, _) => "Copy",
         (Btn::Pin, true) => "Ghim ảnh",
         (Btn::Pin, false) => "Pin image",
         (Btn::Table, true) if table_fmt == 1 => "Bảng CSV",
@@ -157,11 +248,19 @@ impl Card {
             theme::FG,
             DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX,
         );
+        let n = history_len();
         for (b, r) in &self.buttons {
-            let hot = self.hover == Some(*b);
+            let enabled = match (b, self.nav) {
+                (Btn::Older, Some(i)) => i + 1 < n,
+                (Btn::Newer, Some(i)) => i > 0,
+                _ => true,
+            };
+            let hot = enabled && self.hover == Some(*b);
             let fill = if hot { theme::BORDER } else { theme::CARD };
             gdi::round_rect(dc, *r, self.px(8.0), Some(fill), theme::BORDER, 1);
-            let fg = if *b == Btn::Close {
+            let fg = if !enabled {
+                theme::BORDER
+            } else if *b == Btn::Close {
                 theme::FG
             } else {
                 theme::accent()
@@ -219,6 +318,36 @@ fn table_text(t: &[Vec<String>], fmt: u8, vi: bool) -> (String, String) {
 }
 
 fn click(b: Btn) {
+    if matches!(b, Btn::Older | Btn::Newer) {
+        let Some((Some(i), at, vi)) = with_card(|c| (c.nav, c.data.at, c.vi)) else {
+            return;
+        };
+        let j = if b == Btn::Older {
+            i + 1
+        } else {
+            match i.checked_sub(1) {
+                Some(j) => j,
+                None => return,
+            }
+        };
+        if j < history_len() {
+            show_entry(j, at, vi);
+        }
+        return;
+    }
+    if b == Btn::Copy {
+        with_card(|c| {
+            clipboard::write_text(&c.data.text);
+            let copied = if c.vi { " · đã copy" } else { " · copied" };
+            if !c.data.title.ends_with(copied) {
+                c.data.title.push_str(copied);
+            }
+            unsafe {
+                let _ = InvalidateRect(c.hwnd, None, false);
+            }
+        });
+        return;
+    }
     if b == Btn::Table {
         // Đổi định dạng bảng, copy, giữ thẻ mở.
         with_card(|c| {
@@ -349,6 +478,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 
 /// Hiện thẻ (đóng thẻ cũ nếu còn). Gọi trên thread chính.
 pub fn show(data: CardData, vi: bool) {
+    if data.remember {
+        HISTORY.with(|h| {
+            push_history(
+                &mut h.borrow_mut(),
+                Entry {
+                    title: plain_title(&data.title),
+                    text: data.text.clone(),
+                    url: data.url,
+                },
+            )
+        });
+    }
+    show_inner(data, vi, None);
+}
+
+fn show_inner(data: CardData, vi: bool, nav: Option<usize>) {
     close();
     let at = POINT {
         x: data.at.0,
@@ -409,6 +554,9 @@ pub fn show(data: CardData, vi: bool) {
     let body = gdi::rect(body_left, body_top, width - pad, body_top + body_h);
 
     let mut kinds = Vec::new();
+    if nav.is_some() {
+        kinds.extend([Btn::Older, Btn::Newer, Btn::Copy]);
+    }
     if data.url {
         kinds.push(Btn::Open);
     }
@@ -428,7 +576,11 @@ pub fn show(data: CardData, vi: bool) {
     let mut buttons = Vec::new();
     let mut right = width - pad;
     for b in kinds.iter().rev() {
-        let bw = px(if *b == Btn::Close { 72.0 } else { 92.0 });
+        let bw = px(match b {
+            Btn::Older | Btn::Newer => 40.0,
+            Btn::Close | Btn::Copy => 72.0,
+            _ => 92.0,
+        });
         buttons.push((*b, gdi::rect(right - bw, btn_top, right, btn_top + btn_h)));
         right -= bw + px(8.0);
     }
@@ -522,6 +674,7 @@ pub fn show(data: CardData, vi: bool) {
             tracking: false,
             closing: false,
             table_fmt: 0,
+            nav,
         })
     });
     unsafe {
@@ -535,6 +688,29 @@ pub fn show(data: CardData, vi: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_keeps_newest_ten_without_duplicates() {
+        let mut h = std::collections::VecDeque::new();
+        let e = |t: &str| Entry {
+            title: "Văn bản".into(),
+            text: t.into(),
+            url: false,
+        };
+        for i in 0..12 {
+            push_history(&mut h, e(&i.to_string()));
+        }
+        assert_eq!(h.len(), HISTORY_MAX);
+        assert_eq!(h[0].text, "11");
+        assert_eq!(h[9].text, "2");
+        // Kết quả trùng chữ → dời lên đầu, không nhân bản.
+        push_history(&mut h, e("5"));
+        assert_eq!(h.len(), HISTORY_MAX);
+        assert_eq!(h[0].text, "5");
+        assert_eq!(h.iter().filter(|x| x.text == "5").count(), 1);
+        assert_eq!(plain_title("Mã QR · đã copy"), "Mã QR");
+        assert_eq!(plain_title("Text · copied · 3 lines"), "Text · 3 lines");
+    }
 
     #[test]
     fn preview_truncates_long_text() {

@@ -492,6 +492,7 @@ impl Overlay {
             table: None,
             url: false,
             translate: false,
+            remember: false,
         }))
     }
 

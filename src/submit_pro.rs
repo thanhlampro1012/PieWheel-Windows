@@ -213,6 +213,37 @@ pub fn append_log(path: &Path, entry: LogEntry) -> Result<(), String> {
     fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
+/// Đọc nhật ký, mới nhất trước (file lỗi / chưa có → rỗng).
+pub fn read_log(path: &Path) -> Vec<LogEntry> {
+    let mut list: Vec<LogEntry> = fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    list.reverse();
+    list
+}
+
+/// `2026-12-09_0851` → `09/12/2026 08:51` (sai định dạng → giữ nguyên).
+pub fn pretty_time(t: &str) -> String {
+    let b = t.as_bytes();
+    let digits = |r: std::ops::Range<usize>| {
+        b.get(r.clone())
+            .is_some_and(|x| x.iter().all(u8::is_ascii_digit))
+    };
+    if b.len() == 15 && digits(0..4) && digits(5..7) && digits(8..10) && digits(11..15) {
+        format!(
+            "{}/{}/{} {}:{}",
+            &t[8..10],
+            &t[5..7],
+            &t[0..4],
+            &t[11..13],
+            &t[13..15]
+        )
+    } else {
+        t.to_string()
+    }
+}
+
 /// Thư mục để mở nhanh từ lần nộp gần nhất: `_DaNop/` (nếu có) → thư mục chứa bài đã nộp.
 pub fn last_folder(log: &Path) -> Option<PathBuf> {
     let list: Vec<LogEntry> = serde_json::from_str(&fs::read_to_string(log).ok()?).ok()?;
@@ -233,6 +264,28 @@ pub fn last_folder(log: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_log_newest_first() {
+        let d = tmp("readlog");
+        let log = d.join("log.json");
+        assert!(read_log(&log).is_empty());
+        for (t, to) in [("2026-12-01_0800", "a.pdf"), ("2026-12-09_0851", "b.pdf")] {
+            let e = LogEntry {
+                time: t.into(),
+                from: vec!["x.pdf".into()],
+                to: to.into(),
+                archived: None,
+            };
+            append_log(&log, e).unwrap();
+        }
+        let list = read_log(&log);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].to, "b.pdf");
+        assert_eq!(pretty_time(&list[0].time), "09/12/2026 08:51");
+        assert_eq!(pretty_time("lạ"), "lạ");
+        let _ = fs::remove_dir_all(&d);
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("pw_pro_{name}_{}", std::process::id()));

@@ -3,6 +3,7 @@
 
 use crate::context::AppKind;
 use crate::geometry::Slot;
+use crate::layout::{self, Place, Side};
 use crate::textops::TextMode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,6 +16,10 @@ pub enum SubAction {
     Opacity(u8),
     Maximize,
     Minimize,
+    /// Đặt cửa sổ đích vào 1/3, 2/3 hoặc giữa màn hình.
+    Place(Place),
+    /// Thẻ xem lại 10 kết quả SnapLens gần nhất.
+    LensHistory,
     /// Khoanh vùng rồi ghim ảnh luôn (không OCR).
     LensPin,
     Magnifier,
@@ -57,9 +62,38 @@ pub fn items_for(slot: Slot, kind: AppKind, vi: bool) -> Vec<SubItem> {
         Slot::SnapLens => vec![
             item(vi, "Ghim vùng", "Pin region", LensPin),
             item(vi, "Kính lúp", "Magnifier", Magnifier),
+            item(vi, "Lịch sử", "History", LensHistory),
         ],
-        Slot::SnapLeft | Slot::SnapRight => vec![
+        Slot::SnapLeft => vec![
+            item(
+                vi,
+                "1/3 trái",
+                "Left 1/3",
+                Place(layout::Place::Third(Side::Left)),
+            ),
+            item(
+                vi,
+                "2/3 trái",
+                "Left 2/3",
+                Place(layout::Place::TwoThirds(Side::Left)),
+            ),
+            item(vi, "Giữa", "Center", Place(layout::Place::Center)),
             item(vi, "Phóng to", "Maximize", Maximize),
+        ],
+        Slot::SnapRight => vec![
+            item(
+                vi,
+                "1/3 phải",
+                "Right 1/3",
+                Place(layout::Place::Third(Side::Right)),
+            ),
+            item(
+                vi,
+                "2/3 phải",
+                "Right 2/3",
+                Place(layout::Place::TwoThirds(Side::Right)),
+            ),
+            item(vi, "Giữa", "Center", Place(layout::Place::Center)),
             item(vi, "Thu nhỏ", "Minimize", Minimize),
         ],
         Slot::TextTools => TextMode::ALL
@@ -103,6 +137,7 @@ pub fn needs_target(a: SubAction) -> bool {
     matches!(
         a,
         Opacity(_)
+            | Place(_)
             | Maximize
             | Minimize
             | CodePalette

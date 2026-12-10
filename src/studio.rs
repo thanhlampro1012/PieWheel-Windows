@@ -3,7 +3,8 @@
 //! khởi động cùng Windows, gửi thông báo sang Dynamic Island, kiểm tra bản mới.
 //! Tab *Profiles*: thêm / xóa / sắp xếp / đặt mặc định profile, app tự kích hoạt,
 //! hành động riêng (gõ tay hoặc chọn từ *thư viện* ~190 hành động chia theo nhóm),
-//! nhập / xuất `.json`.
+//! ★ = hàng đó thay luôn cánh chính, nhập / xuất `.json`.
+//! Tab *Lịch sử*: các lần nộp bài gần nhất, bấm để mở Explorer chọn sẵn file.
 //! Dùng được hoàn toàn bằng bàn phím: Tab / Shift+Tab, Space / Enter, mũi tên, Ctrl+Tab.
 //! Chỉ tồn tại khi đang mở → không tốn RAM lúc rảnh.
 
@@ -37,10 +38,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, GetDlgCtrlID,
     GetWindowTextLengthW, GetWindowTextW, IsChild, IsDialogMessageW, LoadCursorW, RegisterClassExW,
     SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow, HMENU, HTCAPTION, HTCLIENT,
-    ICON_BIG, ICON_SMALL, IDC_ARROW, MSG, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_SETFONT, WM_SETICON, WNDCLASSEXW, WS_CHILD,
-    WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+    ICON_BIG, ICON_SMALL, IDC_ARROW, MSG, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_SETFONT, WM_SETICON, WNDCLASSEXW,
+    WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 
 // Hằng số của EDIT control (nằm trong feature Win32_UI_Controls — khai báo tay cho gọn).
@@ -69,6 +70,8 @@ const LIST_ROWS: usize = 8;
 const MAX_PROFILES: usize = 30;
 /// Số dòng thấy được trong thư viện.
 const LIB_ROWS: usize = 10;
+/// Số dòng lịch sử nộp bài hiện cùng lúc.
+const HIST_ROWS: usize = 9;
 
 // ID ô nhập không được trùng nhau (kiểm lúc biên dịch).
 const _: () = assert!(ID_RLABEL + ROWS <= ID_RVALUE && ID_RVALUE + ROWS <= ID_SEARCH);
@@ -95,6 +98,8 @@ enum Page {
     Profiles,
     /// Thư viện hành động cho hàng đang chọn.
     Library,
+    /// Lịch sử nộp bài (đọc từ `submissions_log.json`).
+    History,
 }
 
 /// Mục bấm được (chuột hoặc bàn phím). Chỉ số danh sách là chỉ số tuyệt đối.
@@ -118,6 +123,8 @@ enum Item {
     ProfDefault,
     RowSlot(usize),
     RowKind(usize),
+    /// ★ = hàng này thay cánh chính (không chỉ là chip vòng phụ).
+    RowMain(usize),
     RowPick(usize),
     Import,
     Export,
@@ -126,6 +133,10 @@ enum Item {
     /// Chỉ số trong `lib_items`.
     LibEntry(usize),
     LibBack,
+    /// Dòng lịch sử nộp bài (chỉ số tuyệt đối, 0 = mới nhất).
+    HistRow(usize),
+    /// Mở file `submissions_log.json`.
+    HistLog,
 }
 
 /// Điểm dừng khi bấm Tab: ô nhập thật hoặc mục tự vẽ.
@@ -173,6 +184,11 @@ fn item_hint(it: Item, vi: bool) -> Option<&'static str> {
         ),
         Item::RowSlot(_) => tr(vi, "Bấm để đổi cánh hiện chip", "Click to change slot"),
         Item::RowKind(_) => tr(vi, "Bấm để đổi loại hành động", "Click to change kind"),
+        Item::RowMain(_) => tr(
+            vi,
+            "★ = thay luôn cánh chính bằng hành động này",
+            "★ = replace the main petal with this action",
+        ),
         Item::ProfUp | Item::ProfDown => tr(vi, "Đổi thứ tự profile", "Reorder profile"),
         Item::ProfDefault => tr(vi, "Dùng khi app không khớp", "Used when no app matches"),
         Item::Import => tr(
@@ -184,6 +200,11 @@ fn item_hint(it: Item, vi: bool) -> Option<&'static str> {
         Item::ProfSel(_) => tr(vi, "↑↓ để chọn profile", "↑↓ to pick a profile"),
         Item::LibCat(_) => tr(vi, "↑↓ để đổi nhóm", "↑↓ to change group"),
         Item::LibEntry(_) => tr(vi, "Enter để gắn vào hàng", "Enter to assign"),
+        Item::HistRow(_) => tr(
+            vi,
+            "Bấm để mở thư mục, chọn sẵn file đã nộp",
+            "Click to show the file in Explorer",
+        ),
         Item::Toggle(Tog::Updates) => tr(
             vi,
             "1 lần/ngày, chỉ tải bản chính thức (SHA-256)",
@@ -276,7 +297,7 @@ struct Layout {
     save: RECT,
     status: RECT,
     // Thanh tab (nằm trên hàng tiêu đề).
-    tabs: [RECT; 2],
+    tabs: [RECT; 3],
     // Tab Profiles.
     prof_rows: [RECT; LIST_ROWS],
     prof_add: RECT,
@@ -289,11 +310,12 @@ struct Layout {
     papps_label: RECT,
     papps: RECT,
     papps_hint: RECT,
-    row_head: [RECT; 4],
+    row_head: [RECT; 5],
     row_label: [RECT; ROWS],
     row_slot: [RECT; ROWS],
     row_kind: [RECT; ROWS],
     row_value: [RECT; ROWS],
+    row_main: [RECT; ROWS],
     row_pick: [RECT; ROWS],
     import: RECT,
     export: RECT,
@@ -303,6 +325,8 @@ struct Layout {
     lib_cats: [RECT; CATS.len() + 1],
     lib_items: [RECT; LIB_ROWS],
     lib_back: RECT,
+    // Lịch sử nộp bài.
+    hist_rows: [RECT; HIST_ROWS],
 }
 
 fn layout(k: f32) -> Layout {
@@ -336,10 +360,11 @@ fn layout(k: f32) -> Layout {
     let (fx, fw) = (dx + 80.0, W - PAD - dx - 80.0);
     let row_y = |i: usize| 182.0 + i as f32 * 34.0;
     let cols = [
-        (dx, 110.0),
-        (dx + 116.0, 52.0),
-        (dx + 174.0, 62.0),
-        (dx + 242.0, W - PAD - dx - 242.0 - 38.0),
+        (dx, 100.0),
+        (dx + 104.0, 52.0),
+        (dx + 160.0, 58.0),
+        (dx + 222.0, W - PAD - dx - 222.0 - 68.0),
+        (W - PAD - 62.0, 26.0),
         (W - PAD - 32.0, 32.0),
     ];
     let cell = |c: usize, y: f32, h: f32| r(cols[c].0, y, cols[c].1, h);
@@ -382,7 +407,7 @@ fn layout(k: f32) -> Layout {
             W - PAD * 2.0 - 160.0 - 96.0 * 2.0 - 20.0,
             34.0,
         ),
-        tabs: [r(196.0, 16.0, 104.0, 32.0), r(300.0, 16.0, 104.0, 32.0)],
+        tabs: std::array::from_fn(|i| r(196.0 + i as f32 * 104.0, 16.0, 104.0, 32.0)),
         prof_rows: std::array::from_fn(|i| r(PAD, 62.0 + i as f32 * 32.0, lw, 30.0)),
         prof_add: r(PAD, 322.0, half, 30.0),
         prof_del: r(PAD + lw / 2.0 + 2.0, 322.0, half, 30.0),
@@ -399,7 +424,8 @@ fn layout(k: f32) -> Layout {
         row_slot: std::array::from_fn(|i| cell(1, row_y(i), 30.0)),
         row_kind: std::array::from_fn(|i| cell(2, row_y(i), 30.0)),
         row_value: std::array::from_fn(|i| cell(3, row_y(i), 30.0)),
-        row_pick: std::array::from_fn(|i| cell(4, row_y(i), 30.0)),
+        row_main: std::array::from_fn(|i| cell(4, row_y(i), 30.0)),
+        row_pick: std::array::from_fn(|i| cell(5, row_y(i), 30.0)),
         import: r(PAD, footer, 72.0, 34.0),
         export: r(PAD + 76.0, footer, 72.0, 34.0),
         search_label: r(dx, 62.0, 50.0, 34.0),
@@ -407,12 +433,24 @@ fn layout(k: f32) -> Layout {
         lib_cats: std::array::from_fn(|j| r(cx, 104.0 + j as f32 * 27.0, cw, 25.0)),
         lib_items: std::array::from_fn(|i| r(ix, 104.0 + i as f32 * 30.0, iw, 28.0)),
         lib_back: r(PAD, footer, 150.0, 34.0),
+        hist_rows: std::array::from_fn(|i| {
+            r(PAD, 62.0 + i as f32 * 40.0, W - PAD * 2.0 - 8.0, 38.0)
+        }),
     }
 }
 
 impl Layout {
     /// `list_top` / `lib_top` = dòng đầu đang hiện của danh sách profile / thư viện.
-    fn hit(&self, page: Page, x: i32, y: i32, list_top: usize, lib_top: usize) -> Option<Item> {
+    #[allow(clippy::too_many_arguments)]
+    fn hit(
+        &self,
+        page: Page,
+        x: i32,
+        y: i32,
+        list_top: usize,
+        lib_top: usize,
+        hist_top: usize,
+    ) -> Option<Item> {
         let c = |r: &RECT| gdi::contains(r, x, y);
         let at = |rs: &[RECT]| rs.iter().position(&c);
         if c(&self.close) {
@@ -424,6 +462,9 @@ impl Layout {
         if c(&self.tabs[1]) {
             return Some(Item::Tab(Page::Profiles));
         }
+        if c(&self.tabs[2]) {
+            return Some(Item::Tab(Page::History));
+        }
         if c(&self.save) {
             return Some(Item::Save);
         }
@@ -431,6 +472,13 @@ impl Layout {
             return Some(Item::Cancel);
         }
         match page {
+            Page::History => {
+                if c(&self.open_json) {
+                    Some(Item::HistLog)
+                } else {
+                    at(&self.hist_rows).map(|i| Item::HistRow(hist_top + i))
+                }
+            }
             Page::Library => {
                 if c(&self.lib_back) {
                     Some(Item::LibBack)
@@ -461,6 +509,8 @@ impl Layout {
                     Some(Item::RowSlot(i))
                 } else if let Some(i) = at(&self.row_kind) {
                     Some(Item::RowKind(i))
+                } else if let Some(i) = at(&self.row_main) {
+                    Some(Item::RowMain(i))
                 } else {
                     at(&self.row_pick).map(Item::RowPick)
                 }
@@ -533,6 +583,10 @@ struct Studio {
     lib_items: Vec<usize>,
     lib_top: usize,
     lib_hi: usize,
+    // Lịch sử nộp bài (mới nhất trước), đọc lúc mở Studio.
+    hist: Vec<crate::submit_pro::LogEntry>,
+    hist_top: usize,
+    hist_hi: usize,
 }
 
 impl Drop for Studio {
@@ -847,6 +901,11 @@ impl Studio {
             self.read_profile();
         }
         self.page = page;
+        if page == Page::History {
+            self.hist = crate::submit_pro::read_log(&crate::submit_pro::log_path());
+            self.hist_hi = self.hist_hi.min(self.hist.len().saturating_sub(1));
+            self.hist_top = self.hist_top.min(self.hist.len().saturating_sub(HIST_ROWS));
+        }
         self.focused = None;
         self.kf = None;
         self.hint = "";
@@ -912,7 +971,9 @@ impl Studio {
             .get_mut(self.sel)
             .and_then(|p| p.actions.get_mut(row))
         {
+            let main = a.main;
             *a = PRESETS[pi].action(vi, &a.slot.clone());
+            a.main = main;
         }
         self.show_page(Page::Profiles);
         self.load_profile();
@@ -957,8 +1018,18 @@ impl Studio {
     /// Thứ tự Tab của trang hiện tại.
     fn stops(&self) -> Vec<Stop> {
         use Item::*;
-        let mut v = vec![Stop::It(Tab(Page::General)), Stop::It(Tab(Page::Profiles))];
+        let mut v = vec![
+            Stop::It(Tab(Page::General)),
+            Stop::It(Tab(Page::Profiles)),
+            Stop::It(Tab(Page::History)),
+        ];
         match self.page {
+            Page::History => {
+                if !self.hist.is_empty() {
+                    v.push(Stop::It(HistRow(self.hist_hi)));
+                }
+                v.push(Stop::It(HistLog));
+            }
             Page::General => {
                 v.extend(self.edits.iter().map(|e| Stop::Edit(*e)));
                 v.push(Stop::It(Mode(SubmitMode::Rename)));
@@ -985,6 +1056,7 @@ impl Studio {
                     v.push(Stop::It(RowSlot(i)));
                     v.push(Stop::It(RowKind(i)));
                     v.push(Stop::Edit(self.rvalue[i]));
+                    v.push(Stop::It(RowMain(i)));
                     v.push(Stop::It(RowPick(i)));
                 }
                 v.push(Stop::It(Import));
@@ -1017,6 +1089,7 @@ impl Studio {
                             || matches!(
                                 (k, it),
                                 (Item::ProfSel(_), Item::ProfSel(_))
+                                    | (Item::HistRow(_), Item::HistRow(_))
                                     | (Item::LibCat(_), Item::LibCat(_))
                                     | (Item::LibEntry(_), Item::LibEntry(_))
                             )
@@ -1026,13 +1099,11 @@ impl Studio {
     }
 
     fn key(&mut self, from: HWND, vk: VIRTUAL_KEY, shift: bool, ctrl: bool) -> KeyAct {
-        // Ctrl+Tab: đổi tab Chung ↔ Profiles.
+        // Ctrl+Tab: đổi tab Chung → Profiles → Lịch sử (Ctrl+Shift+Tab: ngược lại).
         if vk == VK_TAB && ctrl {
-            let next = if self.page == Page::General {
-                Page::Profiles
-            } else {
-                Page::General
-            };
+            let order = [Page::General, Page::Profiles, Page::History];
+            let cur = order.iter().position(|p| *p == self.page).unwrap_or(1);
+            let next = order[(cur + if shift { 2 } else { 1 }) % 3];
             self.show_page(next);
             self.invalidate();
             return KeyAct::Done;
@@ -1110,6 +1181,12 @@ impl Studio {
                 self.lib_move(step);
                 self.kf = Some(Item::LibEntry(self.lib_hi));
             }
+            Item::HistRow(_) if !self.hist.is_empty() => {
+                let n = self.hist.len() as isize;
+                self.hist_hi = (self.hist_hi as isize + step).clamp(0, n - 1) as usize;
+                self.hist_top = scroll_into_view(self.hist_top, self.hist_hi, HIST_ROWS);
+                self.kf = Some(Item::HistRow(self.hist_hi));
+            }
             _ => return KeyAct::Pass,
         }
         self.invalidate();
@@ -1128,6 +1205,10 @@ impl Studio {
             Page::Library if inside(&self.lay.lib_items) => {
                 let max = self.lib_items.len().saturating_sub(LIB_ROWS) as isize;
                 self.lib_top = (self.lib_top as isize + step * 3).clamp(0, max) as usize;
+            }
+            Page::History if inside(&self.lay.hist_rows) => {
+                let max = self.hist.len().saturating_sub(HIST_ROWS) as isize;
+                self.hist_top = (self.hist_top as isize + step * 2).clamp(0, max) as usize;
             }
             Page::Library if inside(&self.lay.lib_cats) => {
                 self.lib_cat =
@@ -1165,15 +1246,15 @@ impl Studio {
 
     // ── Vẽ ──
 
-    fn segment(
+    fn segment<const N: usize>(
         &self,
         dc: HDC,
-        rects: &[RECT; 2],
-        labels: [&str; 2],
+        rects: &[RECT; N],
+        labels: [&str; N],
         selected: usize,
-        hot: [bool; 2],
+        hot: [bool; N],
     ) {
-        let outer = gdi::union(rects[0], rects[1]);
+        let outer = gdi::union(rects[0], rects[N - 1]);
         gdi::round_rect(
             dc,
             outer,
@@ -1182,7 +1263,7 @@ impl Studio {
             theme::BORDER,
             1,
         );
-        for i in 0..2 {
+        for i in 0..N {
             let r = gdi::inflate(rects[i], -self.px(3.0));
             if i == selected {
                 gdi::round_rect(
@@ -1279,7 +1360,10 @@ impl Studio {
             Item::OpenJson => l.open_json,
             Item::Close => l.close,
             Item::Tab(Page::General) => l.tabs[0],
+            Item::Tab(Page::History) => l.tabs[2],
             Item::Tab(_) => l.tabs[1],
+            Item::HistRow(i) => *l.hist_rows.get(i.checked_sub(self.hist_top)?)?,
+            Item::HistLog => l.open_json,
             Item::ProfSel(i) => *l.prof_rows.get(i.checked_sub(self.list_top)?)?,
             Item::ProfAdd => l.prof_add,
             Item::ProfDel => l.prof_del,
@@ -1288,6 +1372,7 @@ impl Studio {
             Item::ProfDefault => l.prof_default,
             Item::RowSlot(i) => l.row_slot[i],
             Item::RowKind(i) => l.row_kind[i],
+            Item::RowMain(i) => l.row_main[i],
             Item::RowPick(i) => l.row_pick[i],
             Item::Import => l.import,
             Item::Export => l.export,
@@ -1368,17 +1453,28 @@ impl Studio {
         );
 
         // Thanh tab.
+        let tab = match self.page {
+            Page::General => 0,
+            Page::Profiles | Page::Library => 1,
+            Page::History => 2,
+        };
         self.segment(
             dc,
             &l.tabs,
-            [tr(vi, "Chung", "General"), "Profiles"],
-            (self.page != Page::General) as usize,
+            [
+                tr(vi, "Chung", "General"),
+                "Profiles",
+                tr(vi, "Lịch sử", "History"),
+            ],
+            tab,
             [
                 self.hover == Some(Item::Tab(Page::General)),
                 self.hover == Some(Item::Tab(Page::Profiles)),
+                self.hover == Some(Item::Tab(Page::History)),
             ],
         );
         match self.page {
+            Page::History => self.paint_history(dc),
             Page::General => self.paint_general(dc),
             Page::Profiles => {
                 self.paint_profile_list(dc);
@@ -1403,6 +1499,12 @@ impl Studio {
                 self.link(dc, l.import, tr(vi, "Nhập…", "Import…"), Item::Import);
                 self.link(dc, l.export, tr(vi, "Xuất…", "Export…"), Item::Export);
             }
+            Page::History => self.link(
+                dc,
+                l.open_json,
+                tr(vi, "Mở file nhật ký…", "Open log file…"),
+                Item::HistLog,
+            ),
             Page::Library => self.link(
                 dc,
                 l.lib_back,
@@ -1661,6 +1763,31 @@ impl Studio {
         );
     }
 
+    /// Nút ★ (hàng thay cánh chính): bật = nền accent, tắt = ☆ mờ.
+    fn star(&self, dc: HDC, r: RECT, on: bool, hot: bool) {
+        let (fill, border, fg, glyph) = if on {
+            (
+                theme::accent().mix(theme::BG, 0.35),
+                theme::accent(),
+                Rgba::hex(0xffffff, 1.0),
+                "★",
+            )
+        } else if hot {
+            (theme::BORDER, theme::BORDER, theme::FG, "☆")
+        } else {
+            (theme::CARD, theme::BORDER, theme::FG_MUTED, "☆")
+        };
+        gdi::round_rect(dc, r, self.px(8.0), Some(fill), border, 1);
+        gdi::text(
+            dc,
+            glyph,
+            r,
+            self.font_small,
+            fg,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+    }
+
     /// Cột trái: danh sách profile (★ = mặc định khi app không khớp profile nào) + nút.
     fn paint_profile_list(&self, dc: HDC) {
         let vi = self.vi();
@@ -1801,9 +1928,14 @@ impl Studio {
             tr(vi, "Cánh", "Slot"),
             tr(vi, "Loại", "Kind"),
             tr(vi, "Giá trị", "Value"),
+            "★",
         ];
         for (c, h) in heads.iter().enumerate() {
-            let f = if c == 1 || c == 2 { DT_CENTER } else { DT_LEFT };
+            let f = if (1..=4).contains(&c) && c != 3 {
+                DT_CENTER
+            } else {
+                DT_LEFT
+            };
             gdi::text(
                 dc,
                 h,
@@ -1847,7 +1979,121 @@ impl Studio {
                 self.hover == Some(Item::RowKind(i)),
             );
             self.field(dc, l.row_value[i], ID_RVALUE + i);
+            self.star(
+                dc,
+                l.row_main[i],
+                a.main,
+                self.hover == Some(Item::RowMain(i)),
+            );
             self.chip(dc, l.row_pick[i], "…", self.hover == Some(Item::RowPick(i)));
+        }
+    }
+
+    /// Tab Lịch sử: mỗi dòng = tên đã nộp + giờ, dòng dưới = file gốc.
+    fn paint_history(&self, dc: HDC) {
+        let vi = self.vi();
+        let l = &self.lay;
+        let flags = DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS;
+        if self.hist.is_empty() {
+            let mut r = l.hist_rows[0];
+            r.bottom = l.hist_rows[2].bottom;
+            gdi::text(
+                dc,
+                tr(
+                    vi,
+                    "Chưa nộp bài nào — chọn file trong Explorer rồi hất cánh 6h.",
+                    "No submissions yet — select a file in Explorer, then flick to 6 o'clock.",
+                ),
+                r,
+                self.font_small,
+                theme::FG_MUTED,
+                flags | DT_CENTER,
+            );
+            return;
+        }
+        let name = |p: &str| {
+            std::path::Path::new(p)
+                .file_name()
+                .map_or_else(|| p.to_string(), |n| n.to_string_lossy().into_owned())
+        };
+        for (row, r) in l.hist_rows.iter().enumerate() {
+            let i = self.hist_top + row;
+            let Some(e) = self.hist.get(i) else {
+                break;
+            };
+            if self.hover == Some(Item::HistRow(i)) || self.kf == Some(Item::HistRow(i)) {
+                gdi::round_rect(dc, *r, self.px(8.0), Some(theme::CARD), theme::BORDER, 1);
+            }
+            let mut t = *r;
+            t.left += self.px(10.0);
+            t.right -= self.px(10.0);
+            let mid = (r.top + r.bottom) / 2;
+            let mut top = t;
+            top.bottom = mid + self.px(1.0);
+            let mut bot = t;
+            bot.top = mid - self.px(1.0);
+            let time = crate::submit_pro::pretty_time(&e.time);
+            gdi::text(
+                dc,
+                &time,
+                top,
+                self.font_small,
+                theme::FG_MUTED,
+                flags | DT_RIGHT,
+            );
+            top.right -= self.px(130.0);
+            gdi::text(dc, &name(&e.to), top, self.font_small, theme::FG, flags);
+            let from: Vec<String> = e.from.iter().map(|f| name(f)).collect();
+            let mut detail = format!("← {}", from.join(", "));
+            if e.archived.is_some() {
+                detail.push_str(tr(
+                    vi,
+                    " · đã cất bản cũ vào _DaNop",
+                    " · old copy kept in _DaNop",
+                ));
+            }
+            gdi::text(dc, &detail, bot, self.font_small, theme::FG_MUTED, flags);
+        }
+        self.scrollbar(
+            dc,
+            l.hist_rows[0],
+            l.hist_rows[HIST_ROWS - 1],
+            self.hist.len(),
+            HIST_ROWS,
+            self.hist_top,
+        );
+    }
+
+    /// Mở Explorer, chọn sẵn file đã nộp (file đã bị đổi/xóa → mở thư mục chứa nó).
+    fn reveal_hist(&mut self, i: usize) {
+        let vi = self.vi();
+        let Some(e) = self.hist.get(i) else {
+            return;
+        };
+        self.hist_hi = i;
+        let path = std::path::Path::new(&e.to);
+        if path.exists() {
+            let args = format!("/select,\"{}\"", path.display());
+            unsafe {
+                windows::Win32::UI::Shell::ShellExecuteW(
+                    None,
+                    w!("open"),
+                    w!("explorer.exe"),
+                    &HSTRING::from(args),
+                    None,
+                    SW_SHOWNORMAL,
+                );
+            }
+        } else if let Some(dir) = path.parent().filter(|d| d.is_dir()) {
+            crate::tray::open_folder(dir);
+            self.status = tr(
+                vi,
+                "File đã đổi tên / xóa — mở thư mục chứa nó",
+                "File was moved — opened its folder",
+            )
+            .into();
+        } else {
+            self.status = tr(vi, "Không còn thư mục này", "Folder no longer exists").into();
         }
     }
 
@@ -2039,6 +2285,7 @@ enum After {
     None,
     Close,
     OpenJson,
+    OpenLog,
     Import,
     Export(Vec<Profile>),
 }
@@ -2068,8 +2315,35 @@ fn click(item: Item) {
             Item::ProfDown => s.move_profile(false),
             Item::ProfDefault => s.active = s.sel,
             Item::RowSlot(i) => {
-                if let Some(a) = s.prof.get_mut(s.sel).and_then(|p| p.actions.get_mut(i)) {
-                    a.slot = profiles::next_of(&profiles::SLOTS, &a.slot);
+                if let Some(p) = s.prof.get_mut(s.sel) {
+                    if let Some(a) = p.actions.get_mut(i) {
+                        a.slot = profiles::next_of(&profiles::SLOTS, &a.slot);
+                    }
+                    profiles::fix_main_after_slot_change(&mut p.actions, i);
+                }
+            }
+            Item::RowMain(i) => {
+                let vi = s.vi();
+                if let Some(p) = s.prof.get_mut(s.sel) {
+                    profiles::toggle_main(&mut p.actions, i);
+                    if let Some(a) = p.actions.get(i) {
+                        s.status = if a.main {
+                            format!(
+                                "{} {} → {}",
+                                tr(vi, "Cánh", "Petal"),
+                                a.slot,
+                                tr(vi, "hành động hàng này", "this row's action")
+                            )
+                        } else {
+                            format!(
+                                "{} {}: {}",
+                                tr(vi, "Cánh", "Petal"),
+                                a.slot,
+                                tr(vi, "dùng lại chức năng gốc", "back to built-in")
+                            )
+                        };
+                        s.status_ok = true;
+                    }
                 }
             }
             Item::RowKind(i) => {
@@ -2090,6 +2364,8 @@ fn click(item: Item) {
             }
             Item::LibEntry(i) => s.apply_preset(i),
             Item::LibBack => s.show_page(Page::Profiles),
+            Item::HistRow(i) => s.reveal_hist(i),
+            Item::HistLog => after = After::OpenLog,
         }
         s.invalidate();
     });
@@ -2100,6 +2376,7 @@ fn click(item: Item) {
         After::None => {}
         After::Close => close(),
         After::OpenJson => crate::tray::open_config(),
+        After::OpenLog => crate::tray::open_in_notepad(&crate::submit_pro::log_path()),
         After::Import => {
             let title = tr(vi, "Nhập profiles", "Import profiles");
             if let Some(path) = crate::tray::file_dialog(owner, false, title) {
@@ -2212,7 +2489,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     };
                     s.tracking = TrackMouseEvent(&mut t).is_ok();
                 }
-                let h = s.lay.hit(s.page, x, y, s.list_top, s.lib_top);
+                let h = s.lay.hit(s.page, x, y, s.list_top, s.lib_top, s.hist_top);
                 if h != s.hover {
                     s.hover = h;
                     s.invalidate();
@@ -2242,7 +2519,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let (x, y) = lparam_xy(lparam);
             let item = with_studio(|s| {
                 s.kf = None;
-                s.lay.hit(s.page, x, y, s.list_top, s.lib_top)
+                s.lay.hit(s.page, x, y, s.list_top, s.lib_top, s.hist_top)
             })
             .flatten();
             if let Some(item) = item {
@@ -2358,6 +2635,25 @@ pub fn close_now() {
 
 /// `profiles_page` = mở thẳng tab Profiles (lần đầu mở; đã mở thì chỉ đưa lên trước).
 pub fn open_page(profiles_page: bool) {
+    open_at(if profiles_page {
+        Page::Profiles
+    } else {
+        Page::General
+    });
+}
+
+/// Mở Studio ở tab Lịch sử nộp bài (đã mở thì chuyển sang tab đó).
+pub fn open_history() {
+    if studio_hwnd().is_some() {
+        with_studio(|s| {
+            s.show_page(Page::History);
+            s.invalidate();
+        });
+    }
+    open_at(Page::History);
+}
+
+fn open_at(page: Page) {
     if let Some(h) = studio_hwnd() {
         unsafe {
             hook::send_mask_key();
@@ -2482,7 +2778,8 @@ pub fn open_page(profiles_page: bool) {
                 Err(_) => HWND::default(),
             }
         };
-        let general = !profiles_page;
+        let general = page == Page::General;
+        let profiles_page = page == Page::Profiles;
         let edits = [
             make(lay.fields[0], ID_EDIT[0], &cfg.mssv, 32, general),
             make(lay.fields[1], ID_EDIT[1], &cfg.ho_ten, 80, general),
@@ -2495,13 +2792,13 @@ pub fn open_page(profiles_page: bool) {
             ),
         ];
         // Thứ tự tạo = thứ tự phím Tab: tên → app → (nút, giá trị) từng hàng.
-        let pname = make(lay.pname, ID_PNAME, "", 32, !general);
-        let papps = make(lay.papps, ID_PAPPS, "", 400, !general);
+        let pname = make(lay.pname, ID_PNAME, "", 32, profiles_page);
+        let papps = make(lay.papps, ID_PAPPS, "", 400, profiles_page);
         let mut rlabel = [HWND::default(); ROWS];
         let mut rvalue = [HWND::default(); ROWS];
         for i in 0..ROWS {
-            rlabel[i] = make(lay.row_label[i], ID_RLABEL + i, "", 14, !general);
-            rvalue[i] = make(lay.row_value[i], ID_RVALUE + i, "", 260, !general);
+            rlabel[i] = make(lay.row_label[i], ID_RLABEL + i, "", 14, profiles_page);
+            rvalue[i] = make(lay.row_value[i], ID_RVALUE + i, "", 260, profiles_page);
         }
         let search = make(lay.search, ID_SEARCH, "", 40, false);
         let prof = padded(&cfg.profiles);
@@ -2530,11 +2827,7 @@ pub fn open_page(profiles_page: bool) {
                 hint: "",
                 back: None,
                 closing: false,
-                page: if profiles_page {
-                    Page::Profiles
-                } else {
-                    Page::General
-                },
+                page,
                 prof_orig: prof.clone(),
                 prof,
                 sel: active,
@@ -2551,6 +2844,13 @@ pub fn open_page(profiles_page: bool) {
                 lib_items: Vec::new(),
                 lib_top: 0,
                 lib_hi: 0,
+                hist: if page == Page::History {
+                    crate::submit_pro::read_log(&crate::submit_pro::log_path())
+                } else {
+                    Vec::new()
+                },
+                hist_top: 0,
+                hist_hi: 0,
             })
         });
         with_studio(|s| {
@@ -2587,7 +2887,7 @@ mod tests {
             assert!(l.modes[0].bottom < l.separator.top);
             assert!(l.toggles.last().unwrap().1.bottom < l.separator.top);
             let g = Page::General;
-            let hit = |x, y| l.hit(g, x, y, 0, 0);
+            let hit = |x, y| l.hit(g, x, y, 0, 0, 0);
             let (x, y) = center(l.save);
             assert_eq!(hit(x, y), Some(Item::Save));
             let (x, y) = center(l.toggles[0].1);
@@ -2652,7 +2952,11 @@ mod tests {
             assert!(l.row_label[0].right < l.row_slot[0].left);
             assert!(l.row_slot[0].right < l.row_kind[0].left);
             assert!(l.row_kind[0].right < l.row_value[0].left);
-            assert!(l.row_value[0].right < l.row_pick[0].left);
+            assert!(l.row_value[0].right < l.row_main[0].left);
+            assert!(l.row_main[0].right < l.row_pick[0].left);
+            // Lịch sử nộp bài nằm trên chân trang.
+            assert!(l.hist_rows[HIST_ROWS - 1].bottom < l.separator.top);
+            assert!(l.tabs[2].right < l.close.left - (60.0 * k) as i32);
             assert!(l.lib_cats[0].right < l.lib_items[0].left);
             assert!(l.prof_default.top > l.prof_up.bottom);
             // Link chân trang không đè vùng thông báo.
@@ -2662,34 +2966,45 @@ mod tests {
             let p = Page::Profiles;
             let (x, y) = center(l.tabs[1]);
             assert_eq!(
-                l.hit(Page::General, x, y, 0, 0),
+                l.hit(Page::General, x, y, 0, 0, 0),
                 Some(Item::Tab(Page::Profiles))
             );
             // Danh sách đã cuộn 5 dòng → dòng thấy thứ 2 là profile số 7.
             let (x, y) = center(l.prof_rows[2]);
-            assert_eq!(l.hit(p, x, y, 5, 0), Some(Item::ProfSel(7)));
+            assert_eq!(l.hit(p, x, y, 5, 0, 0), Some(Item::ProfSel(7)));
             let (x, y) = center(l.row_kind[3]);
-            assert_eq!(l.hit(p, x, y, 0, 0), Some(Item::RowKind(3)));
+            assert_eq!(l.hit(p, x, y, 0, 0, 0), Some(Item::RowKind(3)));
             let (x, y) = center(l.row_pick[ROWS - 1]);
-            assert_eq!(l.hit(p, x, y, 0, 0), Some(Item::RowPick(ROWS - 1)));
+            assert_eq!(l.hit(p, x, y, 0, 0, 0), Some(Item::RowPick(ROWS - 1)));
             let (x, y) = center(l.prof_down);
-            assert_eq!(l.hit(p, x, y, 0, 0), Some(Item::ProfDown));
+            assert_eq!(l.hit(p, x, y, 0, 0, 0), Some(Item::ProfDown));
             let (x, y) = center(l.export);
-            assert_eq!(l.hit(p, x, y, 0, 0), Some(Item::Export));
+            assert_eq!(l.hit(p, x, y, 0, 0, 0), Some(Item::Export));
             // Ô nhập không bắt click (EDIT con tự nhận).
             let (x, y) = center(l.row_value[0]);
-            assert_eq!(l.hit(p, x, y, 0, 0), None);
+            assert_eq!(l.hit(p, x, y, 0, 0, 0), None);
             // Công tắc của tab Chung không bấm được ở tab Profiles.
             let (x, y) = center(l.toggles[0].1);
-            assert_ne!(l.hit(p, x, y, 0, 0), Some(Item::Toggle(Tog::Caps)));
+            assert_ne!(l.hit(p, x, y, 0, 0, 0), Some(Item::Toggle(Tog::Caps)));
             // Thư viện.
             let lib = Page::Library;
             let (x, y) = center(l.lib_items[1]);
-            assert_eq!(l.hit(lib, x, y, 0, 20), Some(Item::LibEntry(21)));
+            assert_eq!(l.hit(lib, x, y, 0, 20, 0), Some(Item::LibEntry(21)));
             let (x, y) = center(l.lib_cats[CATS.len()]);
-            assert_eq!(l.hit(lib, x, y, 0, 0), Some(Item::LibCat(CATS.len())));
+            assert_eq!(l.hit(lib, x, y, 0, 0, 0), Some(Item::LibCat(CATS.len())));
             let (x, y) = center(l.lib_back);
-            assert_eq!(l.hit(lib, x, y, 0, 0), Some(Item::LibBack));
+            assert_eq!(l.hit(lib, x, y, 0, 0, 0), Some(Item::LibBack));
+            // Cột ★ (thay cánh chính).
+            let (x, y) = center(l.row_main[2]);
+            assert_eq!(l.hit(p, x, y, 0, 0, 0), Some(Item::RowMain(2)));
+            // Tab Lịch sử: dòng đã cuộn 4 → dòng thấy thứ 1 là mục số 5.
+            let h = Page::History;
+            let (x, y) = center(l.tabs[2]);
+            assert_eq!(l.hit(p, x, y, 0, 0, 0), Some(Item::Tab(Page::History)));
+            let (x, y) = center(l.hist_rows[1]);
+            assert_eq!(l.hit(h, x, y, 0, 0, 4), Some(Item::HistRow(5)));
+            let (x, y) = center(l.open_json);
+            assert_eq!(l.hit(h, x, y, 0, 0, 0), Some(Item::HistLog));
         }
     }
 

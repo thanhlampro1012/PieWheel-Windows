@@ -508,6 +508,7 @@ pub fn spawn_lens(main: isize, img: Image, at: (i32, i32), origin: (i32, i32), v
             swatch: None,
             pin: Some((img, origin)),
             table,
+            remember: copied,
         });
         let raw = Box::into_raw(card);
         unsafe {

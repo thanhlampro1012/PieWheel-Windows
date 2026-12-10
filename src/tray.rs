@@ -23,6 +23,7 @@ pub const CMD_SUBMITTED: usize = 1007;
 pub const CMD_UPDATE: usize = 1008;
 pub const CMD_APPLOG: usize = 1009;
 pub const CMD_INSTALL: usize = 1010;
+pub const CMD_TUTORIAL: usize = 1011;
 
 fn copy_wide(dst: &mut [u16], s: &str) {
     let w: Vec<u16> = s.encode_utf16().collect();
@@ -269,6 +270,12 @@ pub fn show_menu(hwnd: HWND, vi: bool) -> usize {
             w!("Studio — settings…")
         };
         let _ = AppendMenuW(menu, MF_STRING, CMD_STUDIO, studio);
+        let tour = if vi {
+            w!("Hướng dẫn sử dụng")
+        } else {
+            w!("Quick tour")
+        };
+        let _ = AppendMenuW(menu, MF_STRING, CMD_TUTORIAL, tour);
         let cfg_label = if vi {
             w!("Mở config.json")
         } else {

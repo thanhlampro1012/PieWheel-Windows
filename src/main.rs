@@ -39,6 +39,7 @@ mod table;
 mod textops;
 mod theme;
 mod tray;
+mod tutorial;
 mod update;
 mod window_ops;
 mod zipstore;
@@ -92,12 +93,21 @@ const TAP_MS: u64 = 300;
 /// Sau khi ẩn bao lâu thì giải phóng GPU device + trim RAM (ms).
 const IDLE_TRIM_MS: u32 = 20_000;
 
-/// Chip của hành động tự định nghĩa thuộc cánh `slot` (giữ thứ tự trong profile).
-fn custom_items(actions: &[profiles::CustomAction], slot: Slot) -> Vec<subs::SubItem> {
+/// Chip hành động riêng của cánh `slot`, giữ thứ tự trong profile
+/// (bỏ hàng `skip` = hàng đang thay cánh chính).
+fn custom_items(
+    actions: &[profiles::CustomAction],
+    slot: Slot,
+    skip: Option<usize>,
+) -> Vec<subs::SubItem> {
     actions
         .iter()
         .enumerate()
-        .filter(|(_, a)| profiles::slot_of(&a.slot) == Some(slot) && !a.label.trim().is_empty())
+        .filter(|(i, a)| {
+            Some(*i) != skip
+                && profiles::slot_of(&a.slot) == Some(slot)
+                && !a.label.trim().is_empty()
+        })
         .map(|(i, a)| subs::SubItem {
             label: a.label.chars().take(14).collect(),
             action: subs::SubAction::Custom(i),
@@ -218,6 +228,8 @@ struct App {
     profile: usize,
     /// `--preview-sub`: giữ nguyên hover (không đọc con trỏ) để chụp màn hình vòng phụ.
     frozen: bool,
+    /// Hướng dẫn lần đầu đang ở bước nào (`None` = không chạy).
+    tutorial: Option<usize>,
 }
 
 impl App {
@@ -255,6 +267,7 @@ impl App {
             sub_open: Spring::new(0.0, 520.0, 34.0),
             sub_hover: Vec::new(),
             frozen: false,
+            tutorial: None,
             profile: 0,
         }
     }
@@ -411,6 +424,69 @@ impl App {
             );
         }
         self.visible = true;
+        self.tutorial_event(tutorial::Event::Opened);
+    }
+
+    fn trigger_name(&self) -> &'static str {
+        tutorial::trigger_name(
+            self.cfg.trigger_caps_lock,
+            self.cfg.trigger_alt_q,
+            self.cfg.is_vi(),
+        )
+    }
+
+    /// Bắt đầu (lại) hướng dẫn: thông báo bước 1, các bước sau hiện ngay trên vòng tròn.
+    fn start_tutorial(&mut self) {
+        self.tutorial = Some(0);
+        let vi = self.cfg.is_vi();
+        let body = tutorial::hint(0, vi, self.trigger_name()).unwrap_or_default();
+        let title = if vi {
+            "Hướng dẫn PieWheel"
+        } else {
+            "PieWheel tour"
+        };
+        actions::notify(self.hwnd.0 as isize, title, body, false);
+    }
+
+    /// Ghi nhận thao tác cho hướng dẫn. Bước đổi lúc vòng tròn đã đóng → báo bước kế bằng
+    /// thông báo (lúc mở lại, gợi ý cũng hiện ở mép trên vòng tròn).
+    fn tutorial_event(&mut self, ev: tutorial::Event) {
+        let Some(step) = self.tutorial else {
+            return;
+        };
+        let next = tutorial::advance(step, ev, !self.cfg.profiles.is_empty());
+        if next == step {
+            return;
+        }
+        let vi = self.cfg.is_vi();
+        let main = self.hwnd.0 as isize;
+        if next >= tutorial::STEPS {
+            self.tutorial = None;
+            let (title, body) = if vi {
+                (
+                    "Xong hướng dẫn 🎉",
+                    "Gắn hành động riêng / thay cánh chính (★) ở Studio → Profiles.",
+                )
+            } else {
+                (
+                    "Tour complete 🎉",
+                    "Add your own actions or replace petals (★) in Studio → Profiles.",
+                )
+            };
+            actions::notify(main, title, body.to_string(), false);
+            return;
+        }
+        self.tutorial = Some(next);
+        if matches!(ev, tutorial::Event::Cancelled | tutorial::Event::Ran) {
+            let hint = tutorial::hint(next, vi, self.trigger_name()).unwrap_or_default();
+            let body = if vi {
+                format!("Mở lại vòng tròn ({}) → {hint}", self.trigger_name())
+            } else {
+                format!("Open the wheel again ({}) → {hint}", self.trigger_name())
+            };
+            let title = if vi { "Tốt lắm!" } else { "Nice!" };
+            actions::notify(main, title, body, false);
+        }
     }
 
     fn begin_close(&mut self) {
@@ -460,6 +536,11 @@ impl App {
             .and_then(|(_, i)| self.sub_items.get(i))
             .map(|it| it.action);
         self.begin_close();
+        self.tutorial_event(if chip.is_some() || chosen.is_some() {
+            tutorial::Event::Ran
+        } else {
+            tutorial::Event::Cancelled
+        });
         if let Some(a) = chip {
             self.close_sub();
             self.run_sub(a);
@@ -468,6 +549,17 @@ impl App {
         self.close_sub();
         let Some(slot) = chosen else { return };
         let main = self.hwnd.0 as isize;
+        // Cánh chính đã được thay bằng hành động riêng của profile → chạy hành động đó.
+        if let Some((_, act)) = profiles::main_action(&self.cfg.profiles, self.profile, slot) {
+            let act = act.clone();
+            let t = self
+                .target
+                .filter(|t| window_ops::is_valid(*t))
+                .map(|h| h.0 as isize);
+            let explorer = self.kind == context::AppKind::Explorer;
+            actions::spawn_custom(main, t, explorer, act, self.cfg.is_vi());
+            return;
+        }
         // SnapLens / kính lúp: ẩn vòng tròn ngay (không chờ hiệu ứng mờ dần) để nó không
         // lọt vào ảnh chụp màn hình, rồi mở overlay khoanh vùng.
         let lens_mode = match slot {
@@ -533,6 +625,14 @@ impl App {
             let _ = config::save_config(&self.cfg);
             self.cfg_mtime = config_mtime();
             self.center_hover.velocity += 6.0;
+            self.tutorial_event(tutorial::Event::ProfileScrolled);
+            return;
+        }
+        // Cánh đã thay bằng hành động riêng → không cuộn đổi chế độ / độ mờ.
+        if self
+            .current
+            .is_some_and(|c| profiles::main_action(&self.cfg.profiles, self.profile, c).is_some())
+        {
             return;
         }
         if self.current == Some(Slot::TextTools) {
@@ -622,7 +722,11 @@ impl App {
             .cfg
             .profiles
             .get(self.profile)
-            .map(|p| custom_items(&p.actions, slot))
+            .map(|p| {
+                let skip =
+                    profiles::main_action(&self.cfg.profiles, self.profile, slot).map(|(i, _)| i);
+                custom_items(&p.actions, slot, skip)
+            })
             .unwrap_or_default();
         // Hành động người dùng tự chọn đứng trước, chip có sẵn lấp chỗ còn lại (tối đa 6).
         let mut items = custom;
@@ -646,6 +750,7 @@ impl App {
         self.sub_current = None;
         self.sub_open.snap_to(0.0);
         self.sub_open.target = 1.0;
+        self.tutorial_event(tutorial::Event::SubOpened);
     }
 
     fn close_sub(&mut self) {
@@ -680,7 +785,14 @@ impl App {
                     log_line(&format!("SnapLens: {e}"));
                 }
             }
-            SubmitLog => tray::open_in_notepad(&submit_pro::log_path()),
+            SubmitLog => {
+                self.hide_now();
+                studio::open_history();
+            }
+            LensHistory => {
+                self.hide_now();
+                card::show_history(self.center, vi);
+            }
             IslandNote | IslandMic => {
                 let c = if a == IslandNote {
                     island::Command::QuickCapture
@@ -713,6 +825,7 @@ impl App {
                         self.target_opacity = p;
                     }
                     Maximize => window_ops::toggle_maximize(h),
+                    Place(p) => window_ops::place(h, p),
                     Minimize => window_ops::minimize(h),
                     CodePalette => actions::spawn_keys(t, vec![VK_CONTROL, VK_SHIFT], VK_P),
                     CodeTerminal => actions::spawn_keys(t, vec![VK_CONTROL], VK_OEM_3),
@@ -792,6 +905,23 @@ impl App {
         if has_target {
             subs[Slot::Pin.index()] = Some(self.pin_sub.as_str());
         }
+        let mut icons = icons;
+        let mut available = available;
+        let mut pinned = self.pinned;
+        for (i, slot) in Slot::ALL.iter().enumerate() {
+            if let Some((_, a)) = profiles::main_action(&self.cfg.profiles, self.profile, *slot) {
+                labels[i] = a.label.as_str();
+                icons[i] = theme::kind_icon(&a.kind);
+                subs[i] = None;
+                available[i] = true;
+                if *slot == Slot::Pin {
+                    pinned = false;
+                }
+            }
+        }
+        let hint = self
+            .tutorial
+            .and_then(|st| tutorial::hint(st, vi, self.trigger_name()));
         let view = WheelView {
             scale: self.scale.value,
             opacity: self.opacity.value,
@@ -803,8 +933,9 @@ impl App {
             center_label: self.cfg.profiles.get(self.profile).map(|p| p.name.as_str()),
             chips_open: self.sub_open.value,
             sublabels: subs,
-            pinned: self.pinned,
+            pinned,
             available,
+            hint: hint.as_deref(),
         };
         let mut lost = false;
         if let Some(r) = self.renderer.as_mut() {
@@ -1021,7 +1152,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                     tray::CMD_CONFIG => tray::open_config(),
                     tray::CMD_STUDIO => studio::open(),
-                    tray::CMD_LOG => tray::open_in_notepad(&submit_pro::log_path()),
+                    tray::CMD_TUTORIAL => {
+                        with_app(|a| a.start_tutorial());
+                    }
+                    tray::CMD_LOG => studio::open_history(),
                     tray::CMD_SUBMITTED => {
                         if let Some(d) = submit_pro::last_folder(&submit_pro::log_path()) {
                             tray::open_folder(&d);
@@ -1172,11 +1306,21 @@ fn self_test(hwnd: HWND, preview_sub: bool) -> i32 {
         a.open(sw / 2, sh / 2);
         if preview_sub {
             // `--preview-sub=6h` → vòng phụ cánh 6h (có chip Island nếu Island đang chạy).
-            let slot = if std::env::args().any(|x| x == "--preview-sub=6h") {
+            // `--preview-sub=9h` / `=2h`: chip snap 1/3 · 2/3 / lịch sử SnapLens;
+            // `--preview-sub=tour`: kèm dải gợi ý hướng dẫn (bước vòng phụ).
+            let arg = |v: &str| std::env::args().any(|x| x == v);
+            let slot = if arg("--preview-sub=6h") {
                 Slot::Smart
+            } else if arg("--preview-sub=9h") {
+                Slot::SnapLeft
+            } else if arg("--preview-sub=2h") {
+                Slot::SnapLens
             } else {
                 Slot::TextTools
             };
+            if arg("--preview-sub=tour") {
+                a.tutorial = Some(3);
+            }
             a.frozen = true;
             a.current = Some(slot);
             a.open_sub(slot);
@@ -1413,7 +1557,11 @@ fn soak_test() -> i32 {
         run_loop(Some(40));
     };
     let studio_cycle = |i: usize| {
-        studio::open_page(i % 2 == 1);
+        match i % 3 {
+            0 => studio::open_page(false),
+            1 => studio::open_page(true),
+            _ => studio::open_history(),
+        }
         pump();
         studio::close_now();
         pump();
@@ -1578,7 +1726,10 @@ fn main() {
     }
 
     if dev_studio {
-        studio::open_page(dev_studio_arg.as_deref() == Some("--studio=profiles"));
+        match dev_studio_arg.as_deref() {
+            Some("--studio=history") => studio::open_history(),
+            a => studio::open_page(a == Some("--studio=profiles")),
+        }
         unsafe {
             SetTimer(hwnd, TIMER_DEV_EXIT, 500, None);
         }
@@ -1613,19 +1764,8 @@ fn main() {
         SetTimer(hwnd, TIMER_UPDATE, UPDATE_FIRST_MS, None);
     }
     if first_run {
-        let vi = with_app(|a| a.cfg.is_vi()).unwrap_or(true);
-        let (title, body) = if vi {
-            (
-                "Chào mừng đến PieWheel",
-                "Giữ CapsLock để mở vòng tròn. Gắn hành động riêng ở Studio → Profiles.",
-            )
-        } else {
-            (
-                "Welcome to PieWheel",
-                "Hold CapsLock to open the wheel. Add your own actions in Studio → Profiles.",
-            )
-        };
-        actions::notify(hwnd.0 as isize, title, body.to_string(), false);
+        // Hướng dẫn từng bước ngay trên vòng tròn (bước 1 hiện bằng thông báo).
+        with_app(|a| a.start_tutorial());
         studio::open();
     }
     if has("--installed") && !first_run {
