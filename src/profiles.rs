@@ -56,10 +56,17 @@ fn apps(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| s.to_string()).collect()
 }
 
+/// Profile mẫu theo hệ điều hành đang chạy.
 pub fn defaults() -> Vec<Profile> {
     if cfg!(target_os = "macos") {
-        return mac_defaults();
+        mac_defaults()
+    } else {
+        windows_defaults()
     }
+}
+
+/// Profile mẫu cho Windows (tên file `.exe`).
+pub fn windows_defaults() -> Vec<Profile> {
     vec![
         Profile {
             name: "Học tập".into(),
@@ -512,6 +519,7 @@ mod tests {
         let d = mac_defaults();
         assert_eq!(validate(&d, true), Ok(()));
         assert_eq!(clean(&d), d);
+        assert_eq!(pick(&d, 0, Some("com.microsoft.VSCode")), 1);
     }
 
     #[test]
@@ -574,7 +582,7 @@ mod tests {
 
     #[test]
     fn picks_by_app_then_active() {
-        let d = defaults();
+        let d = windows_defaults();
         assert_eq!(pick(&d, 0, Some("Code.exe")), 1);
         assert_eq!(pick(&d, 2, Some("WINWORD.EXE")), 0);
         assert_eq!(pick(&d, 2, Some("chrome.exe")), 2);
