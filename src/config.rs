@@ -55,6 +55,8 @@ pub struct AppConfig {
     pub ask_install: bool,
     /// Màu nhấn "#rrggbb" chọn trong Studio; rỗng = Tự động theo Dynamic Island.
     pub accent_color: String,
+    /// (macOS) Phím giữ để mở vòng tròn, vd "Alt+Q" (= ⌥Q).
+    pub mac_hotkey: String,
 }
 
 impl Default for AppConfig {
@@ -82,6 +84,7 @@ impl Default for AppConfig {
             update_notified: String::new(),
             ask_install: true,
             accent_color: String::new(),
+            mac_hotkey: "Alt+Q".to_string(),
         }
     }
 }
@@ -92,11 +95,17 @@ impl AppConfig {
     }
 }
 
+/// Windows: `%APPDATA%\PieWheel`. macOS: `~/Library/Application Support/PieWheel`.
+/// Biến `PIEWHEEL_DATA` (nếu có) ghi đè — dùng cho test / soak.
 pub fn app_data_dir() -> PathBuf {
-    std::env::var("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join("PieWheel")
+    if let Ok(d) = std::env::var("PIEWHEEL_DATA") {
+        return PathBuf::from(d);
+    }
+    #[cfg(windows)]
+    let base = std::env::var("APPDATA").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let base = std::env::var("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"));
+    base.unwrap_or_else(|_| PathBuf::from(".")).join("PieWheel")
 }
 
 pub fn config_file_path() -> &'static Path {

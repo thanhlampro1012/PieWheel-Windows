@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - "dev/**"
   pull_request:
     branches:
       - main
@@ -62,3 +63,47 @@ jobs:
         shell: powershell
         timeout-minutes: 5
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install_e2e.ps1
+
+  check-macos:
+    name: Clippy, Test & Self-test (macOS)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: x86_64-apple-darwin
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Clippy (deny warnings, arm64 + x86_64)
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo clippy --target x86_64-apple-darwin --all-targets -- -D warnings
+
+      - name: Run unit tests
+        run: cargo test
+
+      - name: Build .app bundle (universal)
+        run: bash scripts/macos_bundle.sh 0.0.0-ci dist
+
+      # Chạy thật trên runner (có WindowServer): tạo panel, icon thanh menu, phím nóng, vẽ PNG.
+      - name: Smoke test (--self-test)
+        run: |
+          export PIEWHEEL_DATA="$RUNNER_TEMP/pwdata"
+          mkdir -p "$RUNNER_TEMP/shots"
+          perl -e 'alarm 90; exec @ARGV' dist/PieWheel.app/Contents/MacOS/piewheel --self-test --shot="$RUNNER_TEMP/shots/wheel.png" || { cat "$PIEWHEEL_DATA/piewheel.log"; exit 1; }
+          cat "$PIEWHEEL_DATA/piewheel.log"
+          test -s "$RUNNER_TEMP/shots/wheel.png"
+          test -s "$RUNNER_TEMP/shots/wheel_en.png"
+
+      - name: Upload self-test screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-selftest
+          path: ${{ runner.temp }}/shots

@@ -1,0 +1,1646 @@
+//! Vòng đời app macOS: phím nóng (Carbon) → vòng tròn (NSPanel trong suốt) → hành động.
+//! Icon trên thanh menu chứa mọi tuỳ chọn (phím, ngôn ngữ, màu, profile, quyền, khởi động cùng máy).
+
+use super::ffi::*;
+use super::{draw, sys};
+use crate::context::AppKind;
+use crate::geometry::{self, Slot, WINDOW_DIP};
+use crate::macplan::{self, Chip, MacAction, Track, Tracker};
+use crate::spring::Spring;
+use crate::textops::{self, TextMode};
+use crate::{config, layout, log_line, profiles, theme, tutorial};
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::ffi::c_void;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Kết quả SnapLens gần nhất (chỉ trong RAM).
+static HISTORY: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+const HISTORY_MAX: usize = 10;
+
+// Tag menu.
+const TAG_TUTORIAL: isize = 1;
+const TAG_AX: isize = 2;
+const TAG_AUTOSTART: isize = 3;
+const TAG_CONFIG: isize = 4;
+const TAG_FOLDER: isize = 5;
+const TAG_HISTORY: isize = 6;
+const TAG_SCREEN: isize = 7;
+const TAG_QUIT: isize = 9;
+const TAG_LANG_VI: isize = 10;
+const TAG_LANG_EN: isize = 11;
+const TAG_HOTKEY: isize = 20;
+const TAG_PROFILE: isize = 40;
+const TAG_ACCENT: isize = 60;
+const TAG_ACCENT_AUTO: isize = 69;
+const TAG_TEXTMODE: isize = 70;
+const TAG_HIST_ITEM: isize = 1000;
+
+struct App {
+    cfg: config::AppConfig,
+    panel: Id,
+    view: Id,
+    status_item: Id,
+    target_obj: Id,
+    hotkey: *mut c_void,
+    timer: *mut c_void,
+    open: bool,
+    closing: bool,
+    /// Tâm vòng tròn (Quartz).
+    center: (f64, f64),
+    target: Option<sys::Target>,
+    kind: AppKind,
+    profile: usize,
+    tracker: Tracker,
+    chips: Vec<Chip>,
+    hover: [Spring; 6],
+    center_hover: Spring,
+    scale: Spring,
+    opacity: Spring,
+    sub_open: Spring,
+    sub_hover: Vec<Spring>,
+    last_frame: Instant,
+    opened_at: Instant,
+    tutorial: Option<usize>,
+    /// Self-test: tự thoát sau thời điểm này với mã đã tính.
+    self_test: Option<(Instant, i32)>,
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    APP.with(|a| a.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
+fn ms_since(t: Instant) -> u64 {
+    t.elapsed().as_millis() as u64
+}
+
+impl App {
+    fn vi(&self) -> bool {
+        self.cfg.is_vi()
+    }
+
+    fn text_mode(&self) -> TextMode {
+        TextMode::from_index(self.cfg.text_mode)
+    }
+
+    /// Hành động chính của cánh (ưu tiên hành động người dùng gắn ★ trong profile).
+    fn petal(&self, slot: Slot) -> (String, &'static str, MacAction) {
+        if let Some((i, a)) = profiles::main_action(&self.cfg.profiles, self.profile, slot) {
+            let label: String = a.label.chars().take(14).collect();
+            return (label, macplan::kind_icon(&a.kind), MacAction::Custom(i));
+        }
+        let (label, act) = macplan::petal(slot, self.kind, self.text_mode(), self.vi());
+        (label.to_string(), macplan::slot_icon(slot, self.kind), act)
+    }
+
+    fn chips_for(&self, slot: Slot) -> Vec<Chip> {
+        let has_target = self.target.is_some();
+        let skip = profiles::main_action(&self.cfg.profiles, self.profile, slot).map(|(i, _)| i);
+        let mut items: Vec<Chip> = self
+            .cfg
+            .profiles
+            .get(self.profile)
+            .map(|p| {
+                p.actions
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, a)| {
+                        Some(*i) != skip
+                            && profiles::slot_of(&a.slot) == Some(slot)
+                            && !a.label.trim().is_empty()
+                    })
+                    .map(|(i, a)| Chip {
+                        label: a.label.chars().take(14).collect(),
+                        action: MacAction::Custom(i),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        items.extend(
+            macplan::chips(slot, self.kind, self.vi())
+                .into_iter()
+                .filter(|c| has_target || !c.action.needs_window()),
+        );
+        items.truncate(6);
+        items
+    }
+
+    fn hint(&self) -> Option<String> {
+        let step = self.tutorial?;
+        tutorial::hint(
+            step,
+            self.vi(),
+            &macplan::hotkey_label(&self.cfg.mac_hotkey),
+        )
+    }
+
+    /// Dữ liệu vẽ của khung hiện tại → gọi `f`.
+    fn with_view<R>(&self, f: impl FnOnce(&draw::View) -> R) -> R {
+        let petals: Vec<(String, &'static str, MacAction)> =
+            Slot::ALL.iter().map(|s| self.petal(*s)).collect();
+        let labels: [&str; 6] = std::array::from_fn(|i| petals[i].0.as_str());
+        let icons: [&str; 6] = std::array::from_fn(|i| petals[i].1);
+        let has_target = self.target.is_some();
+        let available: [bool; 6] =
+            std::array::from_fn(|i| has_target || !petals[i].2.needs_window());
+        let sublabels: [Option<&str>; 6] = std::array::from_fn(|i| {
+            if matches!(petals[i].2, MacAction::Custom(_)) {
+                None
+            } else {
+                macplan::sublabel(Slot::ALL[i], self.vi())
+            }
+        });
+        let chips: Vec<draw::ChipView> = match self.tracker.sub_slot {
+            Some(s) => geometry::chip_angles(s.angle(), self.chips.len())
+                .into_iter()
+                .zip(self.chips.iter().zip(&self.sub_hover))
+                .map(|(angle, (c, h))| draw::ChipView {
+                    label: &c.label,
+                    angle,
+                    hover: h.value,
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        let profile_name = self
+            .cfg
+            .profiles
+            .get(self.profile)
+            .map(|p| p.name.as_str())
+            .filter(|_| self.cfg.profiles.len() > 1);
+        let hint = self.hint();
+        let v = draw::View {
+            scale: self.scale.value,
+            opacity: self.opacity.value,
+            hover: std::array::from_fn(|i| self.hover[i].value),
+            center_hover: self.center_hover.value,
+            labels,
+            icons,
+            sublabels,
+            available,
+            chips: &chips,
+            chips_open: self.sub_open.value,
+            center_label: profile_name,
+            hint: hint.as_deref(),
+        };
+        f(&v)
+    }
+
+    /// Cập nhật chọn theo con trỏ + bước lò xo.
+    fn step(&mut self) {
+        let now = Instant::now();
+        let dt = (now - self.last_frame).as_secs_f32().min(0.05);
+        self.last_frame = now;
+        if !self.closing {
+            let (x, y) = sys::cursor();
+            let (dx, dy) = ((x - self.center.0) as f32, (y - self.center.1) as f32);
+            let n = self.chips.len();
+            if let Track::WantSub(slot) = self.tracker.update(dx, dy, ms_since(self.opened_at), n) {
+                let chips = self.chips_for(slot);
+                if chips.is_empty() {
+                    self.tracker.no_sub(slot);
+                } else {
+                    self.sub_hover = vec![Spring::new(0.0, 520.0, 30.0); chips.len()];
+                    self.chips = chips;
+                    self.sub_open = Spring::new(0.0, 520.0, 34.0);
+                    self.sub_open.target = 1.0;
+                    self.tracker.open_sub(slot);
+                    self.tutorial_event(tutorial::Event::SubOpened);
+                }
+            }
+            if self.tracker.sub_slot.is_none() {
+                self.sub_open.target = 0.0;
+            }
+        }
+        for (i, s) in Slot::ALL.iter().enumerate() {
+            self.hover[i].target = if self.tracker.current == Some(*s) {
+                1.0
+            } else {
+                0.0
+            };
+            self.hover[i].step(dt);
+        }
+        self.center_hover.target = if self.tracker.current.is_none() {
+            1.0
+        } else {
+            0.0
+        };
+        self.center_hover.step(dt);
+        for (i, h) in self.sub_hover.iter_mut().enumerate() {
+            h.target = if self.tracker.sub_current == Some(i) {
+                1.0
+            } else {
+                0.0
+            };
+            h.step(dt);
+        }
+        self.scale.step(dt);
+        self.opacity.step(dt);
+        self.sub_open.step(dt);
+    }
+
+    fn tutorial_event(&mut self, ev: tutorial::Event) {
+        let Some(step) = self.tutorial else { return };
+        let next = tutorial::advance(step, ev, false);
+        if next == step {
+            return;
+        }
+        if next >= tutorial::STEPS {
+            self.tutorial = None;
+            sys::notify(
+                "PieWheel",
+                if self.vi() {
+                    "Xong hướng dẫn 🎉 Mở lại bất cứ lúc nào từ icon trên thanh menu."
+                } else {
+                    "Tour finished 🎉 Restart it any time from the menu bar icon."
+                },
+            );
+        } else {
+            self.tutorial = Some(next);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Callback Objective-C / Carbon / CoreFoundation
+// ---------------------------------------------------------------------------
+
+extern "C" fn view_draw_rect(_this: Id, _s: Sel, _r: CGRect) {
+    unsafe {
+        let gc: Id = send(cls("NSGraphicsContext"), "currentContext");
+        if gc.is_null() {
+            return;
+        }
+        let ctx: CGContextRef = send(gc, "CGContext");
+        CGContextClearRect(
+            ctx,
+            CGRect::new(0.0, 0.0, WINDOW_DIP as f64, WINDOW_DIP as f64),
+        );
+        APP.with(|a| {
+            if let Ok(a) = a.try_borrow() {
+                if let Some(app) = a.as_ref() {
+                    if app.open || app.closing {
+                        app.with_view(|v| draw::wheel(ctx, v));
+                    }
+                }
+            }
+        });
+    }
+}
+
+extern "C" fn view_is_flipped(_this: Id, _s: Sel) -> Bool {
+    YES
+}
+
+extern "C" fn menu_action(_this: Id, _s: Sel, sender: Id) {
+    let tag: isize = unsafe { send(sender, "tag") };
+    on_menu(tag);
+}
+
+extern "C" fn menu_needs_update(_this: Id, _s: Sel, menu: Id) {
+    with_app(|a| fill_menu(a, menu));
+}
+
+extern "C" fn on_hotkey(_call: *mut c_void, event: *mut c_void, _user: *mut c_void) -> i32 {
+    match unsafe { GetEventKind(event) } {
+        EVENT_HOTKEY_PRESSED => open_wheel(),
+        EVENT_HOTKEY_RELEASED => release_wheel(),
+        _ => {}
+    }
+    0
+}
+
+extern "C" fn on_tick(_t: *mut c_void, _info: *mut c_void) {
+    let mut exit = None;
+    with_app(|a| {
+        if let Some((at, code)) = a.self_test {
+            if Instant::now() >= at {
+                exit = Some(code);
+                return;
+            }
+        }
+        if !a.open {
+            return;
+        }
+        a.step();
+        unsafe {
+            let _: () = send1(a.view, "setNeedsDisplay:", YES);
+        }
+    });
+    if let Some(code) = exit {
+        log_line(&format!("macOS self-test kết thúc, mã {code}"));
+        std::process::exit(code);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Cửa sổ vòng tròn
+// ---------------------------------------------------------------------------
+
+fn create_panel() -> (Id, Id) {
+    unsafe {
+        let view_cls = make_class(
+            "PWWheelView",
+            "NSView",
+            &[
+                (
+                    "drawRect:",
+                    view_draw_rect as *const c_void,
+                    "v@:{CGRect={CGPoint=dd}{CGSize=dd}}",
+                ),
+                ("isFlipped", view_is_flipped as *const c_void, "c@:"),
+            ],
+        );
+        let rect = CGRect::new(0.0, 0.0, WINDOW_DIP as f64, WINDOW_DIP as f64);
+        // NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel.
+        let panel: Id = send4(
+            send(cls("NSPanel"), "alloc"),
+            "initWithContentRect:styleMask:backing:defer:",
+            rect,
+            1usize << 7,
+            2usize,
+            NO,
+        );
+        let _: () = send1(panel, "setOpaque:", NO);
+        let _: () = send1(
+            panel,
+            "setBackgroundColor:",
+            send::<Id>(cls("NSColor"), "clearColor"),
+        );
+        let _: () = send1(panel, "setHasShadow:", NO);
+        let _: () = send1(panel, "setLevel:", 101isize); // NSPopUpMenuWindowLevel
+        let _: () = send1(panel, "setIgnoresMouseEvents:", YES);
+        let _: () = send1(panel, "setHidesOnDeactivate:", NO);
+        let _: () = send1(panel, "setReleasedWhenClosed:", NO);
+        // canJoinAllSpaces | stationary | ignoresCycle | fullScreenAuxiliary.
+        let _: () = send1(
+            panel,
+            "setCollectionBehavior:",
+            1usize | 1 << 4 | 1 << 6 | 1 << 8,
+        );
+        let view: Id = send1(send(view_cls, "alloc"), "initWithFrame:", rect);
+        let _: () = send1(panel, "setContentView:", view);
+        (panel, view)
+    }
+}
+
+fn start_timer(a: &mut App) {
+    if !a.timer.is_null() {
+        return;
+    }
+    unsafe {
+        let t = CFRunLoopTimerCreate(
+            std::ptr::null(),
+            CFAbsoluteTimeGetCurrent() + 0.001,
+            1.0 / 60.0,
+            0,
+            0,
+            on_tick,
+            std::ptr::null_mut(),
+        );
+        CFRunLoopAddTimer(CFRunLoopGetMain(), t, kCFRunLoopCommonModes);
+        a.timer = t;
+    }
+}
+
+fn stop_timer(a: &mut App) {
+    if a.timer.is_null() || a.self_test.is_some() {
+        return;
+    }
+    unsafe {
+        CFRunLoopTimerInvalidate(a.timer);
+        CFRelease(a.timer);
+    }
+    a.timer = std::ptr::null_mut();
+}
+
+fn show_at(a: &mut App, center: (f64, f64)) {
+    a.center = center;
+    let half = WINDOW_DIP as f64 / 2.0;
+    let mh = sys::main_height();
+    let frame = CGRect::new(
+        center.0 - half,
+        mh - center.1 - half,
+        half * 2.0,
+        half * 2.0,
+    );
+    a.tracker = Tracker::default();
+    a.chips.clear();
+    a.sub_hover.clear();
+    a.sub_open = Spring::new(0.0, 520.0, 34.0);
+    a.hover = [Spring::new(0.0, 520.0, 30.0); 6];
+    a.center_hover = Spring::new(1.0, 520.0, 30.0);
+    a.scale = Spring::new(0.82, 420.0, 24.0);
+    a.scale.target = 1.0;
+    a.opacity = Spring::new(0.0, 600.0, 46.0);
+    a.opacity.target = 1.0;
+    a.open = true;
+    a.closing = false;
+    a.last_frame = Instant::now();
+    a.opened_at = Instant::now();
+    unsafe {
+        let _: () = send2(a.panel, "setFrame:display:", frame, NO);
+        let _: () = send1(a.view, "setNeedsDisplay:", YES);
+        let _: () = send(a.panel, "orderFrontRegardless");
+    }
+    start_timer(a);
+}
+
+fn hide(a: &mut App) {
+    a.open = false;
+    a.closing = false;
+    unsafe {
+        let _: () = send1(a.panel, "orderOut:", NIL);
+    }
+    stop_timer(a);
+}
+
+fn open_wheel() {
+    with_app(|a| {
+        if a.open {
+            return;
+        }
+        a.target = sys::frontmost();
+        let bundle = a
+            .target
+            .as_ref()
+            .map(|t| t.bundle.clone())
+            .unwrap_or_default();
+        a.kind = macplan::classify_bundle(&bundle);
+        let name = a
+            .target
+            .as_ref()
+            .map(|t| t.name.clone())
+            .unwrap_or_default();
+        // Profile khớp app (bundle id hoặc tên app), không thì profile đang chọn.
+        a.profile = a
+            .cfg
+            .profiles
+            .iter()
+            .position(|p| {
+                p.apps.iter().any(|x| {
+                    let x = x.trim();
+                    !x.is_empty()
+                        && (x.eq_ignore_ascii_case(&bundle) || x.eq_ignore_ascii_case(&name))
+                })
+            })
+            .unwrap_or_else(|| profiles::pick(&a.cfg.profiles, a.cfg.active_profile, None));
+        show_at(a, sys::cursor());
+        a.tutorial_event(tutorial::Event::Opened);
+    });
+}
+
+fn release_wheel() {
+    let picked = with_app(|a| {
+        if !a.open {
+            return None;
+        }
+        a.step();
+        let act = match (a.tracker.sub_slot, a.tracker.sub_current) {
+            (Some(_), Some(i)) => a.chips.get(i).map(|c| c.action),
+            _ => a.tracker.current.map(|s| a.petal(s).2),
+        };
+        let act = act.filter(|x| a.target.is_some() || !x.needs_window());
+        hide(a);
+        a.tutorial_event(if act.is_some() {
+            tutorial::Event::Ran
+        } else {
+            tutorial::Event::Cancelled
+        });
+        if let Some(MacAction::Text(m)) = act {
+            if a.cfg.text_mode != m.index() {
+                a.cfg.text_mode = m.index();
+                let _ = config::save_config(&a.cfg);
+            }
+        }
+        act.map(|x| (x, a.target.clone(), a.cfg.clone(), a.profile))
+    })
+    .flatten();
+    if let Some((act, target, cfg, profile)) = picked {
+        run_action(act, target, &cfg, profile);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Hành động
+// ---------------------------------------------------------------------------
+
+fn need_ax(vi: bool) -> bool {
+    if sys::ax_trusted(false) {
+        return true;
+    }
+    sys::ax_trusted(true);
+    sys::notify(
+        "PieWheel",
+        if vi {
+            "Cần quyền Trợ năng: System Settings → Privacy & Security → Accessibility → bật PieWheel."
+        } else {
+            "Accessibility permission needed: System Settings → Privacy & Security → Accessibility."
+        },
+    );
+    false
+}
+
+fn window_action(act: MacAction, pid: i32, vi: bool) {
+    if !need_ax(vi) {
+        return;
+    }
+    if act == MacAction::Minimize {
+        sys::minimize(pid);
+        return;
+    }
+    let Some(frame) = sys::window_frame(pid) else {
+        sys::notify(
+            "PieWheel",
+            if vi {
+                "Không tìm thấy cửa sổ đang mở."
+            } else {
+                "No focused window."
+            },
+        );
+        return;
+    };
+    let screens = sys::work_areas();
+    let Some(work) = macplan::screen_of(&frame, &screens) else {
+        return;
+    };
+    let r = match act {
+        MacAction::Maximize => work,
+        MacAction::Snap(side) => layout::next_snap(side, &frame, &work, &screens),
+        MacAction::Place(p) => layout::place(&work, p),
+        MacAction::NextDisplay => match macplan::next_screen(&work, &screens) {
+            Some(to) => macplan::move_to_screen(&frame, &work, &to),
+            None => return,
+        },
+        _ => return,
+    };
+    sys::set_window_frame(pid, r);
+}
+
+fn push_history(s: &str) {
+    if let Ok(mut h) = HISTORY.lock() {
+        h.retain(|x| x != s);
+        h.push_front(s.to_string());
+        h.truncate(HISTORY_MAX);
+    }
+}
+
+fn preview(s: &str) -> String {
+    let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() > 90 {
+        format!("{}…", one.chars().take(90).collect::<String>())
+    } else {
+        one
+    }
+}
+
+fn lens(vi: bool) {
+    std::thread::spawn(move || {
+        let Some(path) = sys::capture_region(&sys::temp_dir()) else {
+            return;
+        };
+        let Some(img) = sys::load_image(&path) else {
+            return;
+        };
+        let (w, h, px) = sys::bgra(img);
+        let qr = crate::qr::decode_bgra(w, h, &px);
+        let text = match qr {
+            Some(q) => q,
+            None => sys::ocr(img),
+        };
+        unsafe { CGImageRelease(img) };
+        let _ = std::fs::remove_file(&path);
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            sys::notify(
+                "SnapLens",
+                if vi {
+                    "Không thấy chữ hay mã QR trong vùng đã chọn."
+                } else {
+                    "No text or QR code found."
+                },
+            );
+            return;
+        }
+        sys::set_clipboard_text(&text);
+        push_history(&text);
+        let title = if vi {
+            "SnapLens · đã copy"
+        } else {
+            "SnapLens · copied"
+        };
+        sys::notify(title, &preview(&text));
+    });
+}
+
+/// Copy chữ đang chọn (⌘C) → đổi → dán lại (⌘V). `PlainPaste` = dán clipboard dạng chữ thuần.
+fn text_action(mode: TextMode, vi: bool) {
+    if !need_ax(vi) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let cmd = macplan::FLAG_COMMAND;
+        let src = if mode == TextMode::PlainPaste {
+            sys::clipboard_text()
+        } else {
+            sys::post_keys(0x08, cmd); // ⌘C
+            std::thread::sleep(Duration::from_millis(250));
+            sys::clipboard_text()
+        };
+        if src.is_empty() {
+            sys::notify(
+                "PieWheel",
+                if vi {
+                    "Chưa có chữ (hãy bôi đen chữ trước)."
+                } else {
+                    "No text selected."
+                },
+            );
+            return;
+        }
+        let out = match mode {
+            TextMode::PlainPaste => Some(src),
+            TextMode::ToggleCase => Some(textops::toggle_case(&src)),
+            TextMode::RemoveAccents => Some(textops::remove_accents(&src)),
+            TextMode::FormatJson => textops::format_json(&src),
+        };
+        let Some(out) = out else {
+            sys::notify(
+                "PieWheel",
+                if vi {
+                    "Chữ đang chọn không phải JSON hợp lệ."
+                } else {
+                    "Not valid JSON."
+                },
+            );
+            return;
+        };
+        sys::set_clipboard_text(&out);
+        std::thread::sleep(Duration::from_millis(60));
+        sys::post_keys(0x09, cmd); // ⌘V
+    });
+}
+
+fn browser_link(bundle: String, md: bool, vi: bool) {
+    std::thread::spawn(move || {
+        let got = macplan::browser_script(&bundle).and_then(|s| sys::osascript(&s));
+        let (url, title) = match got {
+            Some(s) => {
+                let mut it = s.splitn(2, '\n');
+                (
+                    it.next().unwrap_or("").to_string(),
+                    it.next().unwrap_or("").to_string(),
+                )
+            }
+            None => {
+                // Trình duyệt không hỗ trợ AppleScript (Firefox) → ⌘L, ⌘C, Esc.
+                let cmd = macplan::FLAG_COMMAND;
+                sys::post_keys(0x25, cmd);
+                std::thread::sleep(Duration::from_millis(90));
+                sys::post_keys(0x08, cmd);
+                std::thread::sleep(Duration::from_millis(180));
+                sys::post_keys(0x35, 0);
+                (sys::clipboard_text().trim().to_string(), String::new())
+            }
+        };
+        if !textops::is_url(&url) {
+            sys::notify(
+                "PieWheel",
+                if vi {
+                    "Không lấy được link của tab."
+                } else {
+                    "Could not read the tab URL."
+                },
+            );
+            return;
+        }
+        let out = if md {
+            macplan::md_link(&title, &url)
+        } else {
+            url
+        };
+        sys::set_clipboard_text(&out);
+        sys::notify(
+            if vi { "Đã copy link" } else { "Link copied" },
+            &preview(&out),
+        );
+    });
+}
+
+fn finder(terminal: bool, vi: bool) {
+    std::thread::spawn(move || {
+        let script = if terminal {
+            "tell application \"Finder\" to return POSIX path of (insertion location as alias)"
+        } else {
+            "tell application \"Finder\"\nset out to \"\"\nrepeat with f in (get selection)\n\
+             set out to out & POSIX path of (f as alias) & linefeed\nend repeat\n\
+             if out is \"\" then set out to POSIX path of (insertion location as alias)\n\
+             return out\nend tell"
+        };
+        let Some(out) = sys::osascript(script) else {
+            sys::notify(
+                "PieWheel",
+                if vi {
+                    "Finder chưa cho phép điều khiển (System Settings → Automation)."
+                } else {
+                    "Finder automation not allowed."
+                },
+            );
+            return;
+        };
+        let out = out.trim().to_string();
+        if terminal {
+            sys::open(&["-a", "Terminal", &out]);
+        } else {
+            sys::set_clipboard_text(&out);
+            sys::notify(
+                if vi {
+                    "Đã copy đường dẫn"
+                } else {
+                    "Path copied"
+                },
+                &preview(&out),
+            );
+        }
+    });
+}
+
+fn custom(a: &profiles::CustomAction, vi: bool) {
+    match a.kind.as_str() {
+        "keys" => {
+            if need_ax(vi) && !sys::post_combo(&a.value) {
+                sys::notify("PieWheel", &format!("{} ✕ {}", a.label, a.value));
+            }
+        }
+        "url" => {
+            sys::open(&[a.value.as_str()]);
+        }
+        "open" => {
+            let v = a.value.trim();
+            if std::path::Path::new(v).exists() || v.contains("://") {
+                sys::open(&[v]);
+            } else {
+                sys::open(&["-a", v]);
+            }
+        }
+        _ => {
+            let cmd = format!(
+                "{} {}",
+                a.value,
+                a.args.replace("{text}", "").replace("{file}", "")
+            );
+            let _ = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(cmd.trim())
+                .spawn();
+        }
+    }
+}
+
+fn run_action(
+    act: MacAction,
+    target: Option<sys::Target>,
+    cfg: &config::AppConfig,
+    profile: usize,
+) {
+    let vi = cfg.is_vi();
+    log_line(&format!("macOS: chạy {act:?}"));
+    let pid = target.as_ref().map(|t| t.pid).unwrap_or(0);
+    let bundle = target.map(|t| t.bundle).unwrap_or_default();
+    let cmd = macplan::FLAG_COMMAND;
+    match act {
+        MacAction::Maximize
+        | MacAction::Minimize
+        | MacAction::NextDisplay
+        | MacAction::Snap(_)
+        | MacAction::Place(_) => window_action(act, pid, vi),
+        MacAction::Lens => lens(vi),
+        MacAction::LensImage => {
+            std::thread::spawn(sys::capture_region_to_clipboard);
+        }
+        MacAction::LensHistory => show_history_menu(vi),
+        MacAction::FinderCopyPath => finder(false, vi),
+        MacAction::FinderTerminal => finder(true, vi),
+        MacAction::BrowserCopyLink => browser_link(bundle, false, vi),
+        MacAction::BrowserMdLink => browser_link(bundle, true, vi),
+        MacAction::CodeFormat => {
+            if need_ax(vi) {
+                sys::post_keys(0x03, macplan::FLAG_SHIFT | macplan::FLAG_OPTION);
+                // ⇧⌥F
+            }
+        }
+        MacAction::CodePalette => {
+            if need_ax(vi) {
+                sys::post_keys(0x23, cmd | macplan::FLAG_SHIFT); // ⇧⌘P
+            }
+        }
+        MacAction::CodeTerminal => {
+            if need_ax(vi) {
+                sys::post_keys(0x32, macplan::FLAG_CONTROL); // ⌃`
+            }
+        }
+        MacAction::MissionControl => {
+            sys::open(&["-a", "Mission Control"]);
+        }
+        MacAction::Text(m) => text_action(m, vi),
+        MacAction::Custom(i) => {
+            if let Some(a) = cfg.profiles.get(profile).and_then(|p| p.actions.get(i)) {
+                custom(a, vi);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Menu
+// ---------------------------------------------------------------------------
+
+fn add_item(menu: Id, target: Id, title: &str, tag: isize, checked: bool) -> Id {
+    unsafe {
+        let action = if tag == 0 {
+            std::ptr::null_mut()
+        } else {
+            sel("menuAction:")
+        };
+        let item: Id = send3(
+            send(cls("NSMenuItem"), "alloc"),
+            "initWithTitle:action:keyEquivalent:",
+            ns_string(title),
+            action,
+            ns_string(""),
+        );
+        if tag != 0 {
+            let _: () = send1(item, "setTarget:", target);
+            let _: () = send1(item, "setTag:", tag);
+        }
+        if checked {
+            let _: () = send1(item, "setState:", 1isize);
+        }
+        let _: () = send1(menu, "addItem:", item);
+        let _: () = send(item, "release");
+        item
+    }
+}
+
+fn separator(menu: Id) {
+    unsafe {
+        let _: () = send1(
+            menu,
+            "addItem:",
+            send::<Id>(cls("NSMenuItem"), "separatorItem"),
+        );
+    }
+}
+
+fn submenu(menu: Id, target: Id, title: &str) -> Id {
+    unsafe {
+        let item = add_item(menu, target, title, 0, false);
+        let sub: Id = send1(
+            send(cls("NSMenu"), "alloc"),
+            "initWithTitle:",
+            ns_string(title),
+        );
+        let _: () = send1(item, "setSubmenu:", sub);
+        let _: () = send(sub, "release");
+        sub
+    }
+}
+
+fn launch_agent_path() -> std::path::PathBuf {
+    let home = std::env::var("HOME").unwrap_or_default();
+    std::path::PathBuf::from(home).join("Library/LaunchAgents/io.github.piewheel.plist")
+}
+
+fn fill_menu(a: &App, menu: Id) {
+    let vi = a.vi();
+    let t = |v: &str, e: &str| if vi { v.to_string() } else { e.to_string() };
+    let tg = a.target_obj;
+    unsafe {
+        let _: () = send(menu, "removeAllItems");
+    }
+    add_item(menu, tg, &format!("PieWheel {VERSION}"), 0, false);
+    add_item(
+        menu,
+        tg,
+        &format!(
+            "{} {}",
+            t("Giữ", "Hold"),
+            macplan::hotkey_label(&a.cfg.mac_hotkey)
+        ),
+        0,
+        false,
+    );
+    separator(menu);
+    let hk = submenu(menu, tg, &t("Phím kích hoạt", "Trigger key"));
+    for (i, h) in macplan::HOTKEYS.iter().enumerate() {
+        let on = a.cfg.mac_hotkey.eq_ignore_ascii_case(h);
+        add_item(
+            hk,
+            tg,
+            &macplan::hotkey_label(h),
+            TAG_HOTKEY + i as isize,
+            on,
+        );
+    }
+    let tm = submenu(
+        menu,
+        tg,
+        &t("Văn bản (cánh 10h)", "Text tools (10 o'clock)"),
+    );
+    for m in TextMode::ALL {
+        add_item(
+            tm,
+            tg,
+            m.label(vi),
+            TAG_TEXTMODE + m.index() as isize,
+            a.cfg.text_mode == m.index(),
+        );
+    }
+    if !a.cfg.profiles.is_empty() {
+        let pm = submenu(menu, tg, &t("Profile", "Profile"));
+        for (i, p) in a.cfg.profiles.iter().enumerate().take(20) {
+            add_item(
+                pm,
+                tg,
+                &p.name,
+                TAG_PROFILE + i as isize,
+                a.cfg.active_profile == i,
+            );
+        }
+    }
+    let am = submenu(menu, tg, &t("Màu nhấn", "Accent color"));
+    add_item(
+        am,
+        tg,
+        &t("Mặc định", "Default"),
+        TAG_ACCENT_AUTO,
+        a.cfg.accent_color.is_empty(),
+    );
+    const NAMES: [(&str, &str); 8] = [
+        ("Xanh dương", "Blue"),
+        ("Tím", "Purple"),
+        ("Hồng", "Pink"),
+        ("Đỏ", "Red"),
+        ("Cam", "Orange"),
+        ("Vàng", "Yellow"),
+        ("Xanh lá", "Green"),
+        ("Xanh ngọc", "Teal"),
+    ];
+    for (i, rgb) in theme::ACCENT_PALETTE.iter().enumerate() {
+        let on = theme::parse_hex(&a.cfg.accent_color) == Some(*rgb);
+        let (v, e) = NAMES[i % NAMES.len()];
+        add_item(
+            am,
+            tg,
+            &format!("● {}", t(v, e)),
+            TAG_ACCENT + i as isize,
+            on,
+        );
+    }
+    let lm = submenu(menu, tg, &t("Ngôn ngữ", "Language"));
+    add_item(lm, tg, "Tiếng Việt", TAG_LANG_VI, vi);
+    add_item(lm, tg, "English", TAG_LANG_EN, !vi);
+    separator(menu);
+    add_item(
+        menu,
+        tg,
+        &t("Lịch sử SnapLens…", "SnapLens history…"),
+        TAG_HISTORY,
+        false,
+    );
+    add_item(
+        menu,
+        tg,
+        &t("Hướng dẫn sử dụng", "Quick tour"),
+        TAG_TUTORIAL,
+        false,
+    );
+    separator(menu);
+    let ax = sys::ax_trusted(false);
+    add_item(
+        menu,
+        tg,
+        &if ax {
+            t("Đã có quyền Trợ năng", "Accessibility granted")
+        } else {
+            t("Cấp quyền Trợ năng…", "Grant Accessibility…")
+        },
+        TAG_AX,
+        ax,
+    );
+    add_item(
+        menu,
+        tg,
+        &t(
+            "Cấp quyền ghi màn hình (SnapLens)…",
+            "Screen Recording (SnapLens)…",
+        ),
+        TAG_SCREEN,
+        false,
+    );
+    add_item(
+        menu,
+        tg,
+        &t("Khởi động cùng máy", "Launch at login"),
+        TAG_AUTOSTART,
+        launch_agent_path().exists(),
+    );
+    add_item(
+        menu,
+        tg,
+        &t("Sửa profile (config.json)…", "Edit profiles (config.json)…"),
+        TAG_CONFIG,
+        false,
+    );
+    add_item(
+        menu,
+        tg,
+        &t("Mở thư mục dữ liệu", "Open data folder"),
+        TAG_FOLDER,
+        false,
+    );
+    separator(menu);
+    add_item(
+        menu,
+        tg,
+        &t("Thoát PieWheel", "Quit PieWheel"),
+        TAG_QUIT,
+        false,
+    );
+}
+
+fn save(a: &mut App) {
+    if let Err(e) = config::save_config(&a.cfg) {
+        log_line(&format!("macOS: lưu config lỗi: {e}"));
+    }
+}
+
+fn apply_accent(cfg: &config::AppConfig) {
+    theme::set_user_accent(theme::parse_hex(&cfg.accent_color));
+}
+
+fn on_menu(tag: isize) {
+    if tag >= TAG_HIST_ITEM {
+        let i = (tag - TAG_HIST_ITEM) as usize;
+        let item = HISTORY.lock().ok().and_then(|h| h.get(i).cloned());
+        if let Some(s) = item {
+            sys::set_clipboard_text(&s);
+            let vi = with_app(|a| a.vi()).unwrap_or(true);
+            sys::notify(if vi { "Đã copy" } else { "Copied" }, &preview(&s));
+        }
+        return;
+    }
+    let mut history = false;
+    with_app(|a| {
+        let vi = a.vi();
+        match tag {
+            TAG_TUTORIAL => {
+                a.tutorial = Some(0);
+                let hint = a.hint().unwrap_or_default();
+                sys::notify(
+                    if vi {
+                        "Hướng dẫn PieWheel"
+                    } else {
+                        "PieWheel tour"
+                    },
+                    &hint,
+                );
+            }
+            TAG_AX => {
+                if !sys::ax_trusted(true) {
+                    sys::open(&[
+                        "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+                    ]);
+                }
+            }
+            TAG_SCREEN => {
+                sys::open(&[
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+                ]);
+            }
+            TAG_AUTOSTART => toggle_autostart(),
+            TAG_CONFIG => {
+                save_if_missing(a);
+                let p = config::config_file_path().to_string_lossy().into_owned();
+                sys::open(&["-t", &p]);
+            }
+            TAG_FOLDER => {
+                let d = config::app_data_dir();
+                let _ = std::fs::create_dir_all(&d);
+                sys::open(&[&d.to_string_lossy()]);
+            }
+            TAG_HISTORY => history = true,
+            TAG_QUIT => {
+                let _ = std::fs::remove_file(pid_path());
+                std::process::exit(0);
+            }
+            TAG_LANG_VI | TAG_LANG_EN => {
+                a.cfg.language = if tag == TAG_LANG_VI { "vi" } else { "en" }.into();
+                save(a);
+            }
+            t if (TAG_HOTKEY..TAG_HOTKEY + macplan::HOTKEYS.len() as isize).contains(&t) => {
+                a.cfg.mac_hotkey = macplan::HOTKEYS[(t - TAG_HOTKEY) as usize].to_string();
+                save(a);
+                register_hotkey(a);
+            }
+            t if (TAG_TEXTMODE..TAG_TEXTMODE + 4).contains(&t) => {
+                a.cfg.text_mode = (t - TAG_TEXTMODE) as usize;
+                save(a);
+            }
+            t if (TAG_PROFILE..TAG_PROFILE + 20).contains(&t) => {
+                a.cfg.active_profile = (t - TAG_PROFILE) as usize;
+                save(a);
+            }
+            TAG_ACCENT_AUTO => {
+                a.cfg.accent_color.clear();
+                apply_accent(&a.cfg);
+                save(a);
+                set_status_icon(a);
+            }
+            t if (TAG_ACCENT..TAG_ACCENT + 8).contains(&t) => {
+                let rgb = theme::ACCENT_PALETTE[(t - TAG_ACCENT) as usize];
+                a.cfg.accent_color = format!("#{rgb:06x}");
+                apply_accent(&a.cfg);
+                save(a);
+                set_status_icon(a);
+            }
+            _ => {}
+        }
+    });
+    if history {
+        let vi = with_app(|a| a.vi()).unwrap_or(true);
+        show_history_menu(vi);
+    }
+}
+
+fn save_if_missing(a: &mut App) {
+    if !config::config_file_path().exists() {
+        save(a);
+    }
+}
+
+fn toggle_autostart() {
+    let p = launch_agent_path();
+    if p.exists() {
+        let _ = std::fs::remove_file(&p);
+        return;
+    }
+    let exe = std::env::current_exe().unwrap_or_default();
+    // Chạy từ PieWheel.app → mở bằng `open -a` để macOS nhận đúng bundle (quyền Trợ năng).
+    let exe_s = exe.to_string_lossy().into_owned();
+    let args = match exe_s.find(".app/Contents/MacOS/") {
+        Some(i) => format!(
+            "<string>/usr/bin/open</string><string>-a</string><string>{}</string>",
+            xml_escape(&exe_s[..i + 4])
+        ),
+        None => format!("<string>{}</string>", xml_escape(&exe_s)),
+    };
+    let plist = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
+         \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\
+         <key>Label</key><string>io.github.piewheel</string>\
+         <key>ProgramArguments</key><array>{args}</array>\
+         <key>RunAtLoad</key><true/></dict></plist>\n"
+    );
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = std::fs::write(&p, plist);
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Menu nổi tại con trỏ: 10 kết quả SnapLens gần nhất, chọn = copy lại.
+fn show_history_menu(vi: bool) {
+    let items: Vec<String> = HISTORY
+        .lock()
+        .map(|h| h.iter().cloned().collect())
+        .unwrap_or_default();
+    let Some(target) = with_app(|a| a.target_obj) else {
+        return;
+    };
+    autorelease(|| unsafe {
+        let menu: Id = send1(
+            send(cls("NSMenu"), "alloc"),
+            "initWithTitle:",
+            ns_string("SnapLens"),
+        );
+        if items.is_empty() {
+            add_item(
+                menu,
+                target,
+                if vi {
+                    "Chưa có kết quả SnapLens nào"
+                } else {
+                    "No SnapLens results yet"
+                },
+                0,
+                false,
+            );
+        }
+        for (i, s) in items.iter().enumerate() {
+            let mut p = preview(s);
+            if p.chars().count() > 60 {
+                p = format!("{}…", p.chars().take(60).collect::<String>());
+            }
+            add_item(menu, target, &p, TAG_HIST_ITEM + i as isize, false);
+        }
+        let (x, y) = sys::cursor();
+        let pt = CGPoint {
+            x,
+            y: sys::main_height() - y,
+        };
+        let app: Id = send(cls("NSApplication"), "sharedApplication");
+        let _: () = send1(app, "activateIgnoringOtherApps:", YES);
+        let _: Bool = send3(
+            menu,
+            "popUpMenuPositioningItem:atLocation:inView:",
+            NIL,
+            pt,
+            NIL,
+        );
+        let _: () = send(menu, "release");
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Icon thanh menu
+// ---------------------------------------------------------------------------
+
+mod art {
+    include!("../icon_art.rs");
+}
+
+/// CGImage icon PieWheel `px`² (cần `CGImageRelease`).
+fn icon_cgimage(px: u32) -> CGImageRef {
+    let data = art::pixels(px, theme::accent_rgb());
+    let mut rgba: Vec<u8> = Vec::with_capacity(data.len() * 4);
+    for p in data {
+        let a = (p >> 24) & 0xff;
+        let pm = |c: u32| ((c * a + 127) / 255) as u8;
+        rgba.extend_from_slice(&[
+            pm((p >> 16) & 0xff),
+            pm((p >> 8) & 0xff),
+            pm(p & 0xff),
+            a as u8,
+        ]);
+    }
+    unsafe {
+        let cs = CGColorSpaceCreateDeviceRGB();
+        let n = px as usize;
+        let ctx = CGBitmapContextCreate(rgba.as_mut_ptr() as *mut _, n, n, 8, n * 4, cs, 1);
+        let img = CGBitmapContextCreateImage(ctx);
+        CGContextRelease(ctx);
+        CGColorSpaceRelease(cs);
+        img
+    }
+}
+
+/// NSImage từ icon PieWheel.
+fn icon_image(px: u32, pt: f64) -> Id {
+    unsafe {
+        let img = icon_cgimage(px);
+        let ns: Id = send2(
+            send(cls("NSImage"), "alloc"),
+            "initWithCGImage:size:",
+            img,
+            CGSize {
+                width: pt,
+                height: pt,
+            },
+        );
+        CGImageRelease(img);
+        ns
+    }
+}
+
+fn set_status_icon(a: &App) {
+    unsafe {
+        let button: Id = send(a.status_item, "button");
+        if button.is_null() {
+            return;
+        }
+        let img = icon_image(36, 18.0);
+        let _: () = send1(button, "setImage:", img);
+        let _: () = send(img, "release");
+        let _: () = send1(button, "setToolTip:", ns_string("PieWheel"));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Phím nóng
+// ---------------------------------------------------------------------------
+
+fn install_hotkey_handler() {
+    let specs = [
+        EventTypeSpec {
+            class: EVENT_CLASS_KEYBOARD,
+            kind: EVENT_HOTKEY_PRESSED,
+        },
+        EventTypeSpec {
+            class: EVENT_CLASS_KEYBOARD,
+            kind: EVENT_HOTKEY_RELEASED,
+        },
+    ];
+    unsafe {
+        InstallEventHandler(
+            GetApplicationEventTarget(),
+            on_hotkey,
+            2,
+            specs.as_ptr(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
+    }
+}
+
+fn register_hotkey(a: &mut App) -> bool {
+    unsafe {
+        if !a.hotkey.is_null() {
+            UnregisterEventHotKey(a.hotkey);
+            a.hotkey = std::ptr::null_mut();
+        }
+        let combo = macplan::mac_combo(&a.cfg.mac_hotkey).or_else(|| macplan::mac_combo("Alt+Q"));
+        let Some((code, flags)) = combo else {
+            return false;
+        };
+        let id = EventHotKeyID {
+            signature: u32::from_be_bytes(*b"PWhk"),
+            id: 1,
+        };
+        let err = RegisterEventHotKey(
+            code as u32,
+            macplan::carbon_mods(flags),
+            id,
+            GetApplicationEventTarget(),
+            0,
+            &mut a.hotkey,
+        );
+        if err != 0 {
+            log_line(&format!("macOS: RegisterEventHotKey lỗi {err}"));
+        }
+        err == 0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Khởi động
+// ---------------------------------------------------------------------------
+
+fn pid_path() -> std::path::PathBuf {
+    config::app_data_dir().join("piewheel.pid")
+}
+
+/// Đã có PieWheel khác đang chạy?
+fn already_running() -> bool {
+    let Ok(s) = std::fs::read_to_string(pid_path()) else {
+        return false;
+    };
+    let Ok(pid) = s.trim().parse::<u32>() else {
+        return false;
+    };
+    if pid == std::process::id() {
+        return false;
+    }
+    std::process::Command::new("/bin/ps")
+        .args(["-p", &pid.to_string(), "-o", "comm="])
+        .output()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .to_ascii_lowercase()
+                .contains("piewheel")
+        })
+        .unwrap_or(false)
+}
+
+/// Self-test: vẽ thử ra PNG + kiểm tra pixel, hiện vòng tròn thật ~1,5 giây rồi thoát.
+fn self_test(a: &mut App, shot: Option<std::path::PathBuf>) -> i32 {
+    let mut ok = true;
+    let mut check = |cond: bool, what: &str| {
+        if !cond {
+            ok = false;
+            log_line(&format!("macOS self-test FAIL: {what}"));
+            eprintln!("FAIL: {what}");
+        }
+    };
+    check(!a.panel.is_null() && !a.view.is_null(), "tạo NSPanel");
+    check(!a.status_item.is_null(), "tạo icon thanh menu");
+    check(!a.hotkey.is_null(), "đăng ký phím nóng");
+    // Trạng thái mẫu: trỏ cánh 9h, vòng phụ đã bung, chip 2 đang chọn, đang hướng dẫn bước 2.
+    a.open = true;
+    a.target = Some(sys::Target {
+        pid: 1,
+        bundle: "com.google.Chrome".into(),
+        name: "Chrome".into(),
+    });
+    a.kind = AppKind::Browser;
+    a.tutorial = Some(2);
+    a.tracker.current = Some(Slot::SnapLeft);
+    a.chips = a.chips_for(Slot::SnapLeft);
+    check(a.chips.len() >= 4, "chip cánh 9h");
+    a.tracker.open_sub(Slot::SnapLeft);
+    a.tracker.sub_current = Some(1);
+    a.sub_hover = (0..a.chips.len())
+        .map(|i| Spring::new(if i == 1 { 1.0 } else { 0.0 }, 1.0, 1.0))
+        .collect();
+    a.hover = std::array::from_fn(|i| {
+        Spring::new(
+            if Slot::ALL[i] == Slot::SnapLeft {
+                1.0
+            } else {
+                0.0
+            },
+            1.0,
+            1.0,
+        )
+    });
+    a.center_hover = Spring::new(0.0, 1.0, 1.0);
+    a.scale = Spring::new(1.0, 1.0, 1.0);
+    a.opacity = Spring::new(1.0, 1.0, 1.0);
+    a.sub_open = Spring::new(1.0, 1.0, 1.0);
+    let (img, px) = a.with_view(|v| draw::render_offscreen(v, 2.0));
+    check(!img.is_null(), "vẽ offscreen");
+    let n = (WINDOW_DIP * 2.0) as usize;
+    let alpha = |x: f32, y: f32| px[((y * 2.0) as usize * n + (x * 2.0) as usize) * 4 + 3];
+    let c = WINDOW_DIP / 2.0;
+    check(alpha(c, c) > 200, "nút tâm có màu");
+    check(alpha(c, c - 90.0) > 200, "cánh 12h có màu");
+    check(alpha(c - geometry::SUB_R, c) > 150, "chip vòng phụ có màu");
+    check(alpha(4.0, WINDOW_DIP - 4.0) == 0, "góc dưới trong suốt");
+    if let Some(p) = &shot {
+        check(draw::save_png(img, p), "ghi PNG");
+        // Thêm 1 ảnh tiếng Anh, không vòng phụ.
+        a.cfg.language = "en".into();
+        a.tutorial = None;
+        a.tracker = Tracker::default();
+        a.tracker.current = Some(Slot::SnapLens);
+        a.hover = std::array::from_fn(|i| Spring::new(if i == 1 { 1.0 } else { 0.0 }, 1.0, 1.0));
+        let (img2, _) = a.with_view(|v| draw::render_offscreen(v, 2.0));
+        let p2 = p.with_file_name(format!(
+            "{}_en.png",
+            p.file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        ));
+        check(draw::save_png(img2, &p2), "ghi PNG tiếng Anh");
+        unsafe { CGImageRelease(img2) };
+        a.cfg.language = "vi".into();
+    }
+    unsafe { CGImageRelease(img) };
+    // Logic thao tác cửa sổ thuần trên màn hình thật.
+    let screens = sys::work_areas();
+    check(!screens.is_empty(), "đọc vùng làm việc màn hình");
+    if let Some(w) = screens.first() {
+        let r = layout::next_snap(
+            layout::Side::Left,
+            &crate::layout::Rect::new(10, 10, 300, 300),
+            w,
+            &screens,
+        );
+        check(r.width() > 0 && r.left == w.left, "tính snap trái");
+    }
+    let (x, y) = sys::cursor();
+    check(x.is_finite() && y.is_finite(), "đọc vị trí chuột");
+    // Hiện vòng tròn thật giữa màn hình chính.
+    let b = unsafe { CGDisplayBounds(CGMainDisplayID()) };
+    a.tracker = Tracker::default();
+    a.target = None;
+    show_at(a, (b.size.width / 2.0, b.size.height / 2.0));
+    a.tutorial = Some(1);
+    let code = if ok { 0 } else { 1 };
+    log_line(&format!(
+        "macOS self-test: {}",
+        if ok { "OK" } else { "LỖI" }
+    ));
+    code
+}
+
+/// Ghi bộ PNG cho `iconutil` (đóng gói `.app`).
+fn write_iconset(dir: &std::path::Path) -> bool {
+    let _ = std::fs::create_dir_all(dir);
+    let mut ok = true;
+    for base in [16u32, 32, 128, 256, 512] {
+        for (k, suffix) in [(1u32, ""), (2, "@2x")] {
+            let img = icon_cgimage(base * k);
+            ok &= draw::save_png(img, &dir.join(format!("icon_{base}x{base}{suffix}.png")));
+            unsafe { CGImageRelease(img) };
+        }
+    }
+    ok
+}
+
+pub fn run() {
+    let args: Vec<String> = std::env::args().collect();
+    let has = |f: &str| args.iter().any(|a| a == f);
+    if let Some(d) = args.iter().find_map(|a| a.strip_prefix("--write-iconset=")) {
+        let ok = write_iconset(std::path::Path::new(d));
+        std::process::exit(if ok { 0 } else { 1 });
+    }
+    let self_test_mode = has("--self-test");
+    let shot = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--shot="))
+        .map(std::path::PathBuf::from);
+    if !self_test_mode && already_running() {
+        eprintln!("PieWheel đang chạy rồi.");
+        return;
+    }
+    let first_run = !self_test_mode && !config::config_file_path().exists();
+    let cfg = config::load_config();
+    apply_accent(&cfg);
+    let _ = std::fs::create_dir_all(config::app_data_dir());
+    if !self_test_mode {
+        let _ = std::fs::write(pid_path(), std::process::id().to_string());
+    }
+    log_line(&format!("macOS: khởi động PieWheel {VERSION}"));
+
+    autorelease(|| unsafe {
+        let nsapp: Id = send(cls("NSApplication"), "sharedApplication");
+        let _: Bool = send1(nsapp, "setActivationPolicy:", 1isize); // Accessory: không icon Dock
+        let target_cls = make_class(
+            "PWTarget",
+            "NSObject",
+            &[
+                ("menuAction:", menu_action as *const c_void, "v@:@"),
+                (
+                    "menuNeedsUpdate:",
+                    menu_needs_update as *const c_void,
+                    "v@:@",
+                ),
+            ],
+        );
+        let target_obj: Id = send(send(target_cls, "alloc"), "init");
+        let (panel, view) = create_panel();
+        let bar: Id = send(cls("NSStatusBar"), "systemStatusBar");
+        let item: Id = send1(bar, "statusItemWithLength:", -1.0f64);
+        let _: Id = send(item, "retain");
+        let menu: Id = send1(
+            send(cls("NSMenu"), "alloc"),
+            "initWithTitle:",
+            ns_string("PieWheel"),
+        );
+        let _: () = send1(menu, "setDelegate:", target_obj);
+        let _: () = send1(item, "setMenu:", menu);
+
+        let mut app = App {
+            cfg,
+            panel,
+            view,
+            status_item: item,
+            target_obj,
+            hotkey: std::ptr::null_mut(),
+            timer: std::ptr::null_mut(),
+            open: false,
+            closing: false,
+            center: (0.0, 0.0),
+            target: None,
+            kind: AppKind::Other,
+            profile: 0,
+            tracker: Tracker::default(),
+            chips: Vec::new(),
+            hover: [Spring::new(0.0, 520.0, 30.0); 6],
+            center_hover: Spring::new(0.0, 520.0, 30.0),
+            scale: Spring::new(0.0, 420.0, 24.0),
+            opacity: Spring::new(0.0, 600.0, 46.0),
+            sub_open: Spring::new(0.0, 520.0, 34.0),
+            sub_hover: Vec::new(),
+            last_frame: Instant::now(),
+            opened_at: Instant::now(),
+            tutorial: None,
+            self_test: None,
+        };
+        set_status_icon(&app);
+        fill_menu(&app, menu);
+        install_hotkey_handler();
+        register_hotkey(&mut app);
+
+        if self_test_mode {
+            let code = self_test(&mut app, shot);
+            app.self_test = Some((Instant::now() + Duration::from_millis(1500), code));
+            start_timer(&mut app);
+        } else if first_run {
+            save(&mut app);
+            app.tutorial = Some(0);
+            let hk = macplan::hotkey_label(&app.cfg.mac_hotkey);
+            sys::notify(
+                "PieWheel",
+                &format!("Giữ {hk} để mở vòng tròn · Hold {hk} to open the wheel"),
+            );
+            if !sys::ax_trusted(false) {
+                sys::ax_trusted(true);
+            }
+        }
+        APP.with(|a| *a.borrow_mut() = Some(app));
+        let _: () = send(nsapp, "run");
+    });
+}

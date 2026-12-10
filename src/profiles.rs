@@ -10,9 +10,9 @@
 //! - Xuất / nhập `.json` để sao lưu hoặc chia sẻ cho bạn bè.
 
 use crate::geometry::Slot;
+use crate::keys::*;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
@@ -323,8 +323,9 @@ pub fn parse_keys(s: &str) -> Option<(Vec<VIRTUAL_KEY>, VIRTUAL_KEY)> {
         .map(|m| match m.as_str() {
             "ctrl" | "control" => Some(VK_CONTROL),
             "shift" => Some(VK_SHIFT),
-            "alt" => Some(VK_MENU),
-            "win" | "windows" => Some(VK_LWIN),
+            "alt" | "option" | "opt" => Some(VK_MENU),
+            // Trên Mac phím `Win` chính là ⌘ Command.
+            "win" | "windows" | "cmd" | "command" => Some(VK_LWIN),
             _ => None,
         })
         .collect::<Option<Vec<_>>>()?;
@@ -575,6 +576,7 @@ mod tests {
     }
 
     /// Kiểm bằng chính bộ tách tham số của Windows.
+    #[cfg(windows)]
     #[test]
     fn windows_parses_one_arg() {
         use windows::Win32::UI::Shell::CommandLineToArgvW;

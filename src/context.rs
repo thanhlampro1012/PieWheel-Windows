@@ -1,11 +1,16 @@
 //! Nhận diện loại app của cửa sổ đích để cánh 6h tự đổi hành động theo ngữ cảnh.
 
+#[cfg(windows)]
 use crate::explorer;
+#[cfg(windows)]
 use windows::core::PWSTR;
+#[cfg(windows)]
 use windows::Win32::Foundation::{CloseHandle, HWND};
+#[cfg(windows)]
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +41,7 @@ pub fn classify(exe: &str) -> AppKind {
 }
 
 /// Tên file `.exe` của process sở hữu cửa sổ.
+#[cfg(windows)]
 pub fn exe_name(hwnd: HWND) -> Option<String> {
     unsafe {
         let mut pid = 0u32;
@@ -58,6 +64,7 @@ pub fn exe_name(hwnd: HWND) -> Option<String> {
     }
 }
 
+#[cfg(windows)]
 pub fn detect(hwnd: HWND) -> AppKind {
     // Explorer nhận theo class cửa sổ (process explorer.exe còn sở hữu cả taskbar/desktop).
     if explorer::is_explorer(hwnd) {
@@ -117,12 +124,14 @@ mod tests {
         assert_eq!(page_title("Notepad"), "Notepad");
     }
 
+    #[cfg(windows)]
     #[test]
     fn exe_name_of_own_window() {
         // Cửa sổ không tồn tại → None, không panic.
         assert_eq!(exe_name(HWND(std::ptr::null_mut())), None);
     }
 
+    #[cfg(windows)]
     #[test]
     fn taskbar_belongs_to_explorer() {
         use windows::core::{w, PCWSTR};

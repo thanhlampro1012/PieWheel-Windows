@@ -124,6 +124,14 @@ impl Problem {
 }
 
 /// File có đang bị process khác khoá ghi không (Word, Acrobat…).
+/// macOS không khoá file kiểu Windows → luôn `false`.
+#[cfg(not(windows))]
+fn is_locked(_p: &Path) -> bool {
+    false
+}
+
+/// File có đang bị process khác khoá ghi không (Word, Acrobat…).
+#[cfg(windows)]
 fn is_locked(p: &Path) -> bool {
     use std::os::windows::fs::OpenOptionsExt;
     const SHARE_ALL: u32 = 0x1 | 0x2 | 0x4; // READ | WRITE | DELETE
@@ -364,6 +372,7 @@ mod tests {
         let ok = d.join("bai.docx");
         fs::write(&ok, b"data").unwrap();
         assert_eq!(check(std::slice::from_ref(&ok), 20), None);
+        #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
             let _hold = fs::OpenOptions::new()
