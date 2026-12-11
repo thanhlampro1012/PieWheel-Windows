@@ -242,8 +242,12 @@ fn run(dir: &Path) -> i32 {
                 sys::post_keys(0x00, crate::macplan::FLAG_COMMAND);
                 std::thread::sleep(Duration::from_millis(300));
                 let out = app::text_job(TextMode::ToggleCase, true);
-                std::thread::sleep(Duration::from_millis(600));
-                let now = sys::focused_text(t.pid).unwrap_or_default();
+                // TextEdit cập nhật cây AX hơi trễ sau khi dán → đợi tối đa 4 s.
+                let now = wait_for(4000, || {
+                    sys::focused_text(t.pid).filter(|s| s.contains("XIN CHÀO PIE"))
+                })
+                .or_else(|| sys::focused_text(t.pid))
+                .unwrap_or_default();
                 r.check(
                     "text-toggle-case",
                     out.as_deref() == Some("XIN CHÀO PIE") && now.contains("XIN CHÀO PIE"),
