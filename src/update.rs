@@ -229,8 +229,20 @@ fn download(rel: &Release) -> Result<PathBuf, String> {
 pub fn swap_in(exe: &Path, staged: &Path) -> Result<(), String> {
     let old = old_path(exe);
     let _ = std::fs::remove_file(&old);
-    std::fs::rename(exe, &old).map_err(|e| format!("không đổi tên được bản cũ: {e}"))?;
-    if let Err(e) = std::fs::rename(staged, exe) {
+    // Antivirus / indexer có thể giữ file vài giây ngay sau khi cài (os error 32) → thử lại.
+    let rename_retry = |from: &Path, to: &Path| {
+        let mut r = std::fs::rename(from, to);
+        for _ in 0..25 {
+            if r.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            r = std::fs::rename(from, to);
+        }
+        r
+    };
+    rename_retry(exe, &old).map_err(|e| format!("không đổi tên được bản cũ: {e}"))?;
+    if let Err(e) = rename_retry(staged, exe) {
         let _ = std::fs::rename(&old, exe);
         return Err(format!("không đặt được bản mới: {e}"));
     }

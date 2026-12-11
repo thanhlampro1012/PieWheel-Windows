@@ -1808,19 +1808,44 @@ fn self_test(a: &mut App, shot: Option<std::path::PathBuf>) -> i32 {
     code
 }
 
+/// JSON của release mới nhất (thử lại 3 lần). Có `GH_TOKEN` (CI) thì gửi kèm để tránh giới hạn
+/// lượt gọi API ẩn danh; máy người dùng bình thường không có biến này.
+fn latest_release_json() -> Result<String, String> {
+    let repo = env!("CARGO_PKG_REPOSITORY").trim_start_matches("https://github.com/");
+    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+    let mut last = String::new();
+    for i in 0..3 {
+        if i > 0 {
+            std::thread::sleep(Duration::from_secs(3));
+        }
+        let mut cmd = std::process::Command::new("/usr/bin/curl");
+        cmd.args(["-sSL", "-m", "20", "-H", "User-Agent: PieWheel"]);
+        if let Ok(t) = std::env::var("GH_TOKEN") {
+            if !t.is_empty() {
+                cmd.args(["-H", &format!("Authorization: Bearer {t}")]);
+            }
+        }
+        match cmd.arg(&url).output() {
+            Ok(o) => {
+                let json = String::from_utf8_lossy(&o.stdout).into_owned();
+                if macplan::latest_tag(&json).is_some() {
+                    return Ok(json);
+                }
+                last = json.chars().take(160).collect();
+            }
+            Err(e) => last = e.to_string(),
+        }
+    }
+    Err(format!("không đọc được release mới nhất: {last}"))
+}
+
 /// Đọc bản mới nhất trên GitHub Releases (chỉ đọc số phiên bản, không gửi dữ liệu cá nhân).
 fn check_update(vi: bool) {
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(30));
-        let repo = env!("CARGO_PKG_REPOSITORY").trim_start_matches("https://github.com/");
-        let url = format!("https://api.github.com/repos/{repo}/releases/latest");
-        let Ok(out) = std::process::Command::new("/usr/bin/curl")
-            .args(["-fsSL", "-m", "20", "-H", "User-Agent: PieWheel", &url])
-            .output()
-        else {
+        let Ok(json) = latest_release_json() else {
             return;
         };
-        let json = String::from_utf8_lossy(&out.stdout).into_owned();
         let Some(tag) = macplan::latest_tag(&json) else {
             return;
         };
@@ -2027,14 +2052,7 @@ pub fn run() {
     }
     // Cập nhật ngay (E2E tự cập nhật trên CI): tải release mới nhất, kiểm tra, thay bundle.
     if has("--update-now") {
-        let repo = env!("CARGO_PKG_REPOSITORY").trim_start_matches("https://github.com/");
-        let url = format!("https://api.github.com/repos/{repo}/releases/latest");
-        let json = std::process::Command::new("/usr/bin/curl")
-            .args(["-fsSL", "-m", "30", "-H", "User-Agent: PieWheel", &url])
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-            .unwrap_or_default();
-        match self_update(&json) {
+        match latest_release_json().and_then(|json| self_update(&json)) {
             Ok(()) => {
                 println!("update ok");
                 std::process::exit(0);
