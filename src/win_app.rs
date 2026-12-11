@@ -666,8 +666,29 @@ impl App {
                 custom_items(&p.actions, slot, skip)
             })
             .unwrap_or_default();
-        // Hành động người dùng tự chọn đứng trước, chip có sẵn lấp chỗ còn lại (tối đa 6).
+        // Cánh 2h dành vị trí đầu cho tìm tài liệu khi profile bật tính năng này.
+        // Các chip riêng tiếp theo, cuối cùng là hành động có sẵn (tổng tối đa 6).
         let mut items = custom;
+        if slot == Slot::SnapLens
+            && self
+                .cfg
+                .profiles
+                .get(self.profile)
+                .is_some_and(profiles::Profile::has_document_search)
+        {
+            items.insert(
+                0,
+                subs::SubItem {
+                    label: if self.cfg.is_vi() {
+                        "Tìm tài liệu"
+                    } else {
+                        "Find docs"
+                    }
+                    .into(),
+                    action: subs::SubAction::DocumentSearch,
+                },
+            );
+        }
         items.extend(builtin);
         items.truncate(6);
         // Island không có phím tắt toàn máy → Ghi chú nhanh / Tắt mic mở từ cánh 6h
@@ -730,6 +751,10 @@ impl App {
             LensHistory => {
                 self.hide_now();
                 card::show_history(self.center, vi);
+            }
+            DocumentSearch => {
+                self.hide_now();
+                actions::spawn_document_search(main, t, vi);
             }
             IslandNote | IslandMic => {
                 let c = if a == IslandNote {

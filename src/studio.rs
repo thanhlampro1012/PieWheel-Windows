@@ -233,6 +233,9 @@ fn padded(list: &[Profile]) -> Vec<Profile> {
         });
     }
     for p in &mut v {
+        if p.document_search.is_none() && p.has_document_search() {
+            p.document_search = Some(true);
+        }
         while p.actions.len() < ROWS {
             p.actions.push(blank_action());
         }

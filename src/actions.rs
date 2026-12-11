@@ -58,6 +58,66 @@ pub(crate) fn notify(main: isize, title: &str, body: String, error: bool) {
     }
 }
 
+/// Read only the active text selection without replacing clipboard formats or sending Ctrl+C.
+fn selected_query(target: isize) -> Option<String> {
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationTextPattern, UIA_TextPatternId,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let _com = explorer::ComGuard::new();
+    unsafe {
+        if GetForegroundWindow().0 as isize != target {
+            return None;
+        }
+        let uia: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        let el = uia.GetFocusedElement().ok()?;
+        if el.CurrentIsPassword().ok()?.as_bool() {
+            return None;
+        }
+        let text: IUIAutomationTextPattern = el.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
+        let range = text.GetSelection().ok()?.GetElement(0).ok()?;
+        let value = range.GetText(160).ok()?.to_string();
+        (GetForegroundWindow().0 as isize == target)
+            .then(|| value.split_whitespace().collect::<Vec<_>>().join(" "))
+    }
+}
+
+pub fn spawn_document_search(main: isize, target: Option<isize>, vi: bool) {
+    std::thread::spawn(move || {
+        let query = target
+            .filter(|_| crate::island::running())
+            .and_then(|target| {
+                // A slow accessibility provider must not delay opening the search box.
+                let (send, recv) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = send.send(selected_query(target));
+                });
+                recv.recv_timeout(std::time::Duration::from_millis(150))
+                    .ok()
+                    .flatten()
+            })
+            .unwrap_or_default();
+        if !crate::island::command(
+            HWND(main as *mut _),
+            crate::island::Command::DocumentSearch(&query),
+        ) {
+            notify(
+                main,
+                tr(vi, "Tìm tài liệu", "Find documents"),
+                tr(
+                    vi,
+                    "Hãy mở bản Dynamic Island có hỗ trợ tìm tài liệu.",
+                    "Open a version of Dynamic Island that supports document search.",
+                )
+                .into(),
+                true,
+            );
+        }
+    });
+}
+
 fn tr(vi: bool, v: &'static str, e: &'static str) -> &'static str {
     if vi {
         v

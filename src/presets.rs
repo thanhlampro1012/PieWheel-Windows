@@ -469,6 +469,7 @@ mod tests {
             // Dùng chính bộ kiểm tra khi lưu của Studio.
             let prof = Profile {
                 name: "x".into(),
+                document_search: None,
                 apps: vec![],
                 actions: vec![a.clone()],
             };

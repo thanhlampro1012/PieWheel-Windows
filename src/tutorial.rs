@@ -63,10 +63,13 @@ pub fn hint(step: usize, vi: bool, trigger: &str) -> Option<String> {
                 format!("Hold {trigger} to open the wheel")
             })
         }
-        1 => (
-            "Thả chuột ở tâm ✕ để hủy",
-            "Release on the center ✕ to cancel",
-        ),
+        1 => {
+            return Some(if vi {
+                format!("1/{n} · Đưa trỏ về tâm ✕ rồi thả {trigger} để hủy")
+            } else {
+                format!("1/{n} · Point to the center ✕ and release {trigger}")
+            })
+        }
         2 => (
             "Hất chuột về 1 cánh rồi thả để chạy",
             "Flick toward a petal and release to run it",

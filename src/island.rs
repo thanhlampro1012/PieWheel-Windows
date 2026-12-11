@@ -10,6 +10,7 @@
 //!   `PieWheelOverlay` = nút *Chụp vùng* của Island mở SnapLens (xem [`parse_request`]).
 //! - `{"v":1,"app":"PieWheel","kind":"quick_capture"|"mic_mute"}` = mở Ghi chú nhanh / tắt mic
 //!   của Island từ vòng phụ (Island không dùng phím tắt toàn máy nào).
+//! - `document_search` mở ô tìm tài liệu, `body` chứa truy vấn ban đầu (có thể để trống).
 //! - Island xử lý xong trả về `1` (TRUE). Trả `0` / không có Island → PieWheel tự hiện
 //!   balloon ở khay hệ thống như cũ.
 //!
@@ -65,7 +66,8 @@ pub fn quiet_payload(ms: u32) -> String {
 
 /// Lệnh PieWheel nhờ Island làm (chip trên vòng phụ).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Command {
+pub enum Command<'a> {
+    DocumentSearch(&'a str),
     /// Ô Ghi chú nhanh & Hẹn giờ.
     QuickCapture,
     /// Tắt / bật micro toàn máy.
@@ -79,9 +81,13 @@ pub fn command_payload(c: Command) -> String {
         kind: match c {
             Command::QuickCapture => "quick_capture",
             Command::MicMute => "mic_mute",
+            Command::DocumentSearch(_) => "document_search",
         },
         title: "",
-        body: "",
+        body: match c {
+            Command::DocumentSearch(query) => query,
+            _ => "",
+        },
         ms: None,
     })
     .unwrap_or_default()
@@ -255,10 +261,14 @@ mod tests {
         for (c, k) in [
             (Command::QuickCapture, "quick_capture"),
             (Command::MicMute, "mic_mute"),
+            (Command::DocumentSearch("cơ sở dữ liệu"), "document_search"),
         ] {
             let v: serde_json::Value = serde_json::from_str(&command_payload(c)).unwrap();
             assert_eq!(v["v"], 1);
             assert_eq!(v["kind"], k);
+            if let Command::DocumentSearch(query) = c {
+                assert_eq!(v["body"], query);
+            }
         }
     }
 

@@ -34,6 +34,7 @@ pub enum SubAction {
     BrowserMdLink,
     /// Dynamic Island: ô Ghi chú nhanh & Hẹn giờ.
     IslandNote,
+    DocumentSearch,
     /// Dynamic Island: tắt / bật micro toàn máy.
     IslandMic,
 }

@@ -104,6 +104,16 @@ Nếu đang chạy [Dynamic-Island-Windows](https://github.com/thanhlampro1012/D
 | Ghi chú nhanh & Hẹn giờ, Tắt/bật mic | Island; mở bằng chip trên vòng phụ cánh 6h của PieWheel (Island không chiếm phím tắt toàn máy nào) |
 | Màu nhấn & font | Island Studio; PieWheel tự đọc theo, kể cả icon khay |
 
+### Tìm tài liệu với Kensaku (Windows)
+
+Trong profile **Học tập**, giữ phím mở PieWheel, dừng trên cánh **2h · SnapLens** rồi thả ở **Tìm tài liệu**. Nếu ứng dụng đang dùng cung cấp đoạn bôi đen qua Windows UI Automation, Island điền sẵn đoạn đó. Bạn cũng có thể gõ trực tiếp. Với profile khác, đặt `"document_search": true` trong profile ở `config.json`.
+
+Island hiển thị tối đa ba tài liệu từ chỉ mục Kensaku, kèm thư mục và trích đoạn khi có. Dùng **↑ / ↓** để chọn, **Space** khi đang chọn để xem trích đoạn dài hơn, **Enter** hoặc bấm vào kết quả để mở. **Esc** thu Island và quay lại ứng dụng trước. Khi đang gõ truy vấn, Space nhập dấu cách.
+
+Mở Kensaku một lần, chọn thư mục cần tìm và chờ tạo chỉ mục. Dùng bản Dynamic Island hỗ trợ `document_search`. Đặt `kensaku-cli.exe` cạnh file chạy của Island hoặc trên `PATH`. Có thể đặt biến môi trường `KENSAKU_CLI` thành đường dẫn tuyệt đối tới CLI. Với Kensaku portable, đặt CLI cạnh `kensaku.exe` và trỏ `KENSAKU_CLI` tới đó để dùng cùng chỉ mục. [Kensaku và CLI](https://github.com/yjid/kensaku)
+
+Với cụm tiếng Việt gõ không dấu, Island bổ sung kết quả bằng cách đối chiếu cụm từ trong trích đoạn của tối đa sáu tài liệu ứng viên. Gõ có dấu để Kensaku tìm trực tiếp trong toàn bộ nội dung đã lập chỉ mục.
+
 ## Cài đặt & cấu hình
 
 - Tải `PieWheel-Windows-<version>-x64.exe` ở mục **Releases** rồi chạy. PieWheel hỏi **"Cài PieWheel vào máy?"**:

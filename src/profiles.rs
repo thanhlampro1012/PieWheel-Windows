@@ -40,6 +40,15 @@ pub struct Profile {
     /// Tên file `.exe` (vd `winword.exe`) → tự dùng profile này khi trỏ vào app đó.
     pub apps: Vec<String>,
     pub actions: Vec<CustomAction>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_search: Option<bool>,
+}
+
+impl Profile {
+    pub fn has_document_search(&self) -> bool {
+        self.document_search
+            .unwrap_or_else(|| self.name.trim() == "Học tập")
+    }
 }
 
 fn act(label: &str, slot: &str, kind: &str, value: &str) -> CustomAction {
@@ -70,6 +79,7 @@ pub fn windows_defaults() -> Vec<Profile> {
     vec![
         Profile {
             name: "Học tập".into(),
+            document_search: Some(true),
             apps: apps(&[
                 "winword.exe",
                 "powerpnt.exe",
@@ -85,6 +95,7 @@ pub fn windows_defaults() -> Vec<Profile> {
         },
         Profile {
             name: "Lập trình".into(),
+            document_search: None,
             apps: apps(&[
                 "code.exe",
                 "cursor.exe",
@@ -100,6 +111,7 @@ pub fn windows_defaults() -> Vec<Profile> {
         },
         Profile {
             name: "Thiết kế".into(),
+            document_search: None,
             apps: apps(&["figma.exe", "photoshop.exe", "illustrator.exe", "canva.exe"]),
             actions: vec![
                 act("Coolors", "6h", "url", "https://coolors.co"),
@@ -186,6 +198,7 @@ pub fn mac_defaults() -> Vec<Profile> {
     vec![
         Profile {
             name: "Học tập".into(),
+            document_search: None,
             apps: apps(&[
                 "com.microsoft.Word",
                 "com.microsoft.Powerpoint",
@@ -200,6 +213,7 @@ pub fn mac_defaults() -> Vec<Profile> {
         },
         Profile {
             name: "Lập trình".into(),
+            document_search: None,
             apps: apps(&[
                 "com.microsoft.VSCode",
                 "com.todesktop.230313mzl4w4u92",
@@ -214,6 +228,7 @@ pub fn mac_defaults() -> Vec<Profile> {
         },
         Profile {
             name: "Thiết kế".into(),
+            document_search: None,
             apps: apps(&[
                 "com.figma.Desktop",
                 "com.adobe.Photoshop",
@@ -342,6 +357,7 @@ pub fn clean(list: &[Profile]) -> Vec<Profile> {
     list.iter()
         .map(|p| Profile {
             name: p.name.trim().to_string(),
+            document_search: p.document_search,
             apps: parse_apps(&p.apps.join(",")),
             actions: p
                 .actions
@@ -559,10 +575,22 @@ mod tests {
         assert!(back.main);
         let cleaned = clean(&[Profile {
             name: "p".into(),
+            document_search: None,
             apps: vec![],
             actions: vec![a],
         }]);
         assert!(cleaned[0].actions[0].main);
+    }
+
+    #[test]
+    fn document_search_supports_old_profiles_and_explicit_overrides() {
+        let old: Profile = serde_json::from_str(r#"{"name":"Học tập"}"#).unwrap();
+        assert!(old.has_document_search());
+        let mut profile = windows_defaults().remove(0);
+        profile.name = "Ôn thi".into();
+        assert!(clean(&[profile.clone()])[0].has_document_search());
+        profile.document_search = Some(false);
+        assert!(!profile.has_document_search());
     }
 
     #[test]
@@ -734,6 +762,7 @@ mod tests {
         assert_eq!(validate(&p, true).unwrap_err().0, 2);
         let c = clean(&[Profile {
             name: " A ".into(),
+            document_search: None,
             apps: vec![" code.exe ".into(), "".into()],
             actions: vec![
                 act(" Gh ", "6h", "url", " github.com "),
