@@ -57,6 +57,8 @@ pub struct AppConfig {
     pub accent_color: String,
     /// (macOS) Phím giữ để mở vòng tròn, vd "Alt+Q" (= ⌥Q).
     pub mac_hotkey: String,
+    /// (macOS) Ẩn icon thanh menu (RAM nghỉ < 6 MB). Mở lại PieWheel.app → hiện Cài đặt.
+    pub mac_hide_icon: bool,
 }
 
 impl Default for AppConfig {
@@ -85,6 +87,7 @@ impl Default for AppConfig {
             ask_install: true,
             accent_color: String::new(),
             mac_hotkey: "Alt+Q".to_string(),
+            mac_hide_icon: false,
         }
     }
 }

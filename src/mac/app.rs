@@ -323,6 +323,61 @@ extern "C" fn menu_needs_update(_this: Id, _s: Sel, menu: Id) {
     with_app(|a| fill_menu(a, menu));
 }
 
+/// Mở lại PieWheel.app khi đang chạy (Finder / Spotlight / Dock) → hiện Cài đặt.
+/// Cần thiết khi icon thanh menu đang ẩn.
+extern "C" fn app_reopen(_this: Id, _s: Sel, _app: Id, _visible: Bool) -> Bool {
+    open_settings_now();
+    YES
+}
+
+/// Instance thứ hai (`open -n`, chạy thẳng binary) báo qua distributed notification.
+extern "C" fn show_settings_note(_this: Id, _s: Sel, _note: Id) {
+    open_settings_now();
+}
+
+const SHOW_SETTINGS_NOTE: &str = "io.github.piewheel.showSettings";
+
+fn open_settings_now() {
+    log_line("macOS: mở Cài đặt (mở lại app)");
+    if let Some(cfg) = with_app(|a| a.cfg.clone()) {
+        super::settings::open(cfg);
+    }
+}
+
+/// Tạo / gỡ icon thanh menu theo `mac_hide_icon` (icon tốn ~3 MB RAM của AppKit).
+fn sync_status_item(a: &mut App) {
+    unsafe {
+        let want = !a.cfg.mac_hide_icon;
+        let bar: Id = send(cls("NSStatusBar"), "systemStatusBar");
+        if want && a.status_item.is_null() {
+            let item: Id = send1(bar, "statusItemWithLength:", -1.0f64);
+            let _: Id = send(item, "retain");
+            let menu: Id = send1(
+                send(cls("NSMenu"), "alloc"),
+                "initWithTitle:",
+                ns_string("PieWheel"),
+            );
+            let _: () = send1(menu, "setDelegate:", a.target_obj);
+            let _: () = send1(item, "setMenu:", menu);
+            let _: () = send(menu, "release");
+            a.status_item = item;
+            set_status_icon(a);
+        } else if !want && !a.status_item.is_null() {
+            let _: () = send1(bar, "removeStatusItem:", a.status_item);
+            let _: () = send(a.status_item, "release");
+            a.status_item = NIL;
+            sys::notify(
+                "PieWheel",
+                if a.vi() {
+                    "Đã ẩn icon. Mở lại PieWheel (Spotlight / Applications) để hiện Cài đặt."
+                } else {
+                    "Icon hidden. Open PieWheel again (Spotlight / Applications) for Settings."
+                },
+            );
+        }
+    }
+}
+
 extern "C" fn on_hotkey(_call: *mut c_void, event: *mut c_void, _user: *mut c_void) -> i32 {
     match unsafe { GetEventKind(event) } {
         EVENT_HOTKEY_PRESSED => open_wheel(),
@@ -952,6 +1007,130 @@ fn finder_submit(cfg: config::AppConfig) {
     });
 }
 
+/// Ghi chú nhanh: hộp nhập native → nối vào `ghi_chu.md` trong thư mục dữ liệu.
+fn quick_note(vi: bool) {
+    autorelease(|| unsafe {
+        let t = |v: &str, e: &str| ns_string(if vi { v } else { e });
+        let prev = sys::frontmost();
+        let alert: Id = send(send(cls("NSAlert"), "alloc"), "init");
+        let _: () = send1(alert, "setMessageText:", t("Ghi chú nhanh", "Quick note"));
+        let _: () = send1(
+            alert,
+            "setInformativeText:",
+            t(
+                "Lưu vào ghi_chu.md (menu → Thư mục dữ liệu).",
+                "Saved to ghi_chu.md (menu → Data folder).",
+            ),
+        );
+        let _: Id = send1(alert, "addButtonWithTitle:", t("Lưu", "Save"));
+        let _: Id = send1(alert, "addButtonWithTitle:", t("Huỷ", "Cancel"));
+        let field: Id = send1(
+            send(cls("NSTextField"), "alloc"),
+            "initWithFrame:",
+            CGRect::new(0.0, 0.0, 340.0, 24.0),
+        );
+        let _: () = send1(alert, "setAccessoryView:", field);
+        let _: () = send1(send(alert, "window"), "setInitialFirstResponder:", field);
+        let app: Id = send(cls("NSApplication"), "sharedApplication");
+        let _: () = send1(app, "activateIgnoringOtherApps:", YES);
+        let r: isize = send(alert, "runModal");
+        let text = from_ns_string(send(field, "stringValue"));
+        let _: () = send(field, "release");
+        let _: () = send(alert, "release");
+        if let Some(p) = prev {
+            let ra: Id = send1(
+                cls("NSRunningApplication"),
+                "runningApplicationWithProcessIdentifier:",
+                p.pid,
+            );
+            if !ra.is_null() {
+                let _: Bool = send1(ra, "activateWithOptions:", 0usize);
+            }
+        }
+        if r != 1000 {
+            return; // Huỷ
+        }
+        if let Some(line) = macplan::note_entry(&text, sys::now()) {
+            let ok = append_note(&line);
+            sys::notify(
+                "PieWheel",
+                match (ok, vi) {
+                    (true, true) => "Đã lưu ghi chú",
+                    (true, false) => "Note saved",
+                    (false, true) => "Không lưu được ghi chú",
+                    (false, false) => "Could not save note",
+                },
+            );
+        }
+    });
+}
+
+pub(super) fn notes_path() -> std::path::PathBuf {
+    config::app_data_dir().join("ghi_chu.md")
+}
+
+pub(super) fn append_note(line: &str) -> bool {
+    use std::io::Write;
+    let _ = std::fs::create_dir_all(config::app_data_dir());
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(notes_path())
+        .and_then(|mut f| f.write_all(line.as_bytes()))
+        .is_ok()
+}
+
+/// Tắt / bật mic bằng input volume (không cần quyền). Mức cũ nhớ trong `mic_saved.txt`.
+fn mic_toggle(vi: bool) {
+    std::thread::spawn(move || {
+        let saved_path = config::app_data_dir().join("mic_saved.txt");
+        let Some(cur) = sys::osascript("input volume of (get volume settings)")
+            .and_then(|s| s.trim().parse::<u8>().ok())
+        else {
+            sys::notify(
+                "PieWheel",
+                if vi {
+                    "Không đọc được mic"
+                } else {
+                    "Cannot read mic"
+                },
+            );
+            return;
+        };
+        let saved = std::fs::read_to_string(&saved_path)
+            .ok()
+            .and_then(|s| s.trim().parse::<u8>().ok());
+        let (new, remember) = macplan::mic_toggle(cur, saved);
+        if sys::osascript(&format!("set volume input volume {new}")).is_none() {
+            sys::notify(
+                "PieWheel",
+                if vi {
+                    "Không đổi được mic"
+                } else {
+                    "Cannot change mic"
+                },
+            );
+            return;
+        }
+        match remember {
+            Some(v) => {
+                let _ = std::fs::create_dir_all(config::app_data_dir());
+                let _ = std::fs::write(&saved_path, v.to_string());
+            }
+            None => {
+                let _ = std::fs::remove_file(&saved_path);
+            }
+        }
+        let msg = match (new == 0, vi) {
+            (true, true) => "🎙 Đã tắt mic".to_string(),
+            (true, false) => "🎙 Mic muted".to_string(),
+            (false, true) => format!("🎙 Đã bật mic ({new}%)"),
+            (false, false) => format!("🎙 Mic on ({new}%)"),
+        };
+        sys::notify("PieWheel", &msg);
+    });
+}
+
 fn custom(a: &profiles::CustomAction, vi: bool) {
     match a.kind.as_str() {
         "keys" => {
@@ -1033,6 +1212,8 @@ fn run_action(
         MacAction::MissionControl => {
             sys::open(&["-a", "Mission Control"]);
         }
+        MacAction::QuickNote => quick_note(vi),
+        MacAction::MicToggle => mic_toggle(vi),
         MacAction::Text(m) => text_action(m, vi),
         MacAction::Custom(i) => {
             if let Some(a) = cfg.profiles.get(profile).and_then(|p| p.actions.get(i)) {
@@ -1441,6 +1622,7 @@ pub(super) fn apply_settings(cfg: config::AppConfig, autostart: bool) {
         a.cfg = cfg;
         apply_accent(&a.cfg);
         register_hotkey(a);
+        sync_status_item(a);
         set_status_icon(a);
     });
     if autostart != autostart_enabled() {
@@ -2047,7 +2229,19 @@ pub fn run() {
         .find_map(|a| a.strip_prefix("--shot="))
         .map(std::path::PathBuf::from);
     if !self_test_mode && already_running() {
-        eprintln!("PieWheel đang chạy rồi.");
+        // Bản đang chạy (có thể đang ẩn icon) → bảo nó mở Cài đặt.
+        unsafe {
+            let dnc: Id = send(cls("NSDistributedNotificationCenter"), "defaultCenter");
+            let _: () = send4(
+                dnc,
+                "postNotificationName:object:userInfo:deliverImmediately:",
+                ns_string(SHOW_SETTINGS_NOTE),
+                NIL,
+                NIL,
+                YES,
+            );
+        }
+        eprintln!("PieWheel đang chạy rồi → mở Cài đặt.");
         return;
     }
     // Cập nhật ngay (E2E tự cập nhật trên CI): tải release mới nhất, kiểm tra, thay bundle.
@@ -2094,26 +2288,36 @@ pub fn run() {
                     menu_needs_update as *const c_void,
                     "v@:@",
                 ),
+                (
+                    "applicationShouldHandleReopen:hasVisibleWindows:",
+                    app_reopen as *const c_void,
+                    "c@:@c",
+                ),
+                (
+                    "showSettingsNote:",
+                    show_settings_note as *const c_void,
+                    "v@:@",
+                ),
             ],
         );
         let target_obj: Id = send(send(target_cls, "alloc"), "init");
-        let (panel, view) = (NIL, NIL);
-        let bar: Id = send(cls("NSStatusBar"), "systemStatusBar");
-        let item: Id = send1(bar, "statusItemWithLength:", -1.0f64);
-        let _: Id = send(item, "retain");
-        let menu: Id = send1(
-            send(cls("NSMenu"), "alloc"),
-            "initWithTitle:",
-            ns_string("PieWheel"),
+        let _: () = send1(nsapp, "setDelegate:", target_obj);
+        let dnc: Id = send(cls("NSDistributedNotificationCenter"), "defaultCenter");
+        let _: () = send4(
+            dnc,
+            "addObserver:selector:name:object:",
+            target_obj,
+            sel("showSettingsNote:"),
+            ns_string(SHOW_SETTINGS_NOTE),
+            NIL,
         );
-        let _: () = send1(menu, "setDelegate:", target_obj);
-        let _: () = send1(item, "setMenu:", menu);
+        let (panel, view) = (NIL, NIL);
 
         let mut app = App {
             cfg,
             panel,
             view,
-            status_item: item,
+            status_item: NIL,
             target_obj,
             hotkey: std::ptr::null_mut(),
             timer: std::ptr::null_mut(),
@@ -2137,7 +2341,7 @@ pub fn run() {
             tutorial: None,
             self_test: None,
         };
-        set_status_icon(&app);
+        sync_status_item(&mut app);
         // Menu được điền khi mở (menuNeedsUpdate:) → không tốn RAM lúc nghỉ.
         install_hotkey_handler();
         register_hotkey(&mut app);

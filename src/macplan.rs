@@ -45,6 +45,10 @@ pub enum MacAction {
     CodePalette,
     CodeTerminal,
     MissionControl,
+    /// Ghi chú nhanh: hộp nhập → nối vào `ghi_chu.md` (thay chip Island trên Windows).
+    QuickNote,
+    /// Tắt / bật mic (input volume về 0 / mức cũ).
+    MicToggle,
     Text(TextMode),
     /// Hành động riêng trong profile (chỉ số hàng).
     Custom(usize),
@@ -250,15 +254,47 @@ pub fn chips(slot: Slot, kind: AppKind, vi: bool) -> Vec<Chip> {
                 chip(vi, "Copy path", "Copy path", FinderCopyPath),
                 chip(vi, "Terminal", "Terminal", FinderTerminal),
                 chip(vi, "Nhật ký nộp", "Submit log", SubmitLog),
+                chip(vi, "Ghi chú", "Note", QuickNote),
             ],
-            AppKind::Browser => vec![chip(vi, "Link MD", "MD link", BrowserMdLink)],
+            AppKind::Browser => vec![
+                chip(vi, "Link MD", "MD link", BrowserMdLink),
+                chip(vi, "Ghi chú", "Note", QuickNote),
+                chip(vi, "Mic", "Mic", MicToggle),
+            ],
             AppKind::Code => vec![
                 chip(vi, "Lệnh", "Commands", CodePalette),
                 chip(vi, "Terminal", "Terminal", CodeTerminal),
+                chip(vi, "Ghi chú", "Note", QuickNote),
             ],
-            AppKind::Other => Vec::new(),
+            AppKind::Other => vec![
+                chip(vi, "Ghi chú", "Note", QuickNote),
+                chip(vi, "Mic", "Mic", MicToggle),
+            ],
         },
     }
+}
+
+/// Tắt / bật mic: `current` = input volume hiện tại (0–100), `saved` = mức đã nhớ khi tắt.
+/// Trả về (mức mới, mức cần nhớ). Đang bật → tắt và nhớ mức cũ; đang tắt → bật lại mức đã nhớ.
+pub fn mic_toggle(current: u8, saved: Option<u8>) -> (u8, Option<u8>) {
+    if current > 0 {
+        (0, Some(current))
+    } else {
+        (saved.filter(|v| *v > 0).unwrap_or(75).min(100), None)
+    }
+}
+
+/// Một dòng ghi chú nhanh (Markdown). Chữ rỗng → `None`. Nhiều dòng được thụt vào cùng mục.
+pub fn note_entry(text: &str, t: crate::zipstore::DosTime) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let body = text.lines().collect::<Vec<_>>().join("\n  ");
+    Some(format!(
+        "- [{:04}-{:02}-{:02} {:02}:{:02}] {body}\n",
+        t.year, t.month, t.day, t.hour, t.minute
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -665,6 +701,38 @@ mod tests {
             Some("v2.6.0")
         );
         assert_eq!(latest_tag("{}"), None);
+    }
+
+    #[test]
+    fn mic_and_note() {
+        assert_eq!(mic_toggle(60, None), (0, Some(60)));
+        assert_eq!(mic_toggle(0, Some(60)), (60, None));
+        assert_eq!(mic_toggle(0, None), (75, None));
+        assert_eq!(mic_toggle(0, Some(0)), (75, None));
+        let t = crate::zipstore::DosTime {
+            year: 2026,
+            month: 12,
+            day: 11,
+            hour: 9,
+            minute: 5,
+            second: 0,
+        };
+        assert_eq!(note_entry("  ", t), None);
+        assert_eq!(
+            note_entry(" Ôn DSA\nchương 3 ", t).as_deref(),
+            Some("- [2026-12-11 09:05] Ôn DSA\n  chương 3\n")
+        );
+        // Cánh 6h của mọi loại app đều có chip Ghi chú.
+        for k in [
+            AppKind::Explorer,
+            AppKind::Browser,
+            AppKind::Code,
+            AppKind::Other,
+        ] {
+            assert!(chips(Slot::Smart, k, true)
+                .iter()
+                .any(|c| c.action == MacAction::QuickNote));
+        }
     }
 
     #[test]

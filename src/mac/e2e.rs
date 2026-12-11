@@ -187,6 +187,33 @@ fn run(dir: &Path) -> i32 {
     let live = app::current_config().map(|c| c.mssv).unwrap_or_default();
     r.check("settings-apply", live == "SV123", &live);
 
+    // 4b. Ghi chú nhanh (ghi file thật trong thư mục dữ liệu E2E) + mic (input volume thật).
+    let _ = std::fs::remove_file(app::notes_path());
+    let line = crate::macplan::note_entry("E2E ghi chú ✓", sys::now()).unwrap_or_default();
+    let ok = app::append_note(&line);
+    let body = std::fs::read_to_string(app::notes_path()).unwrap_or_default();
+    r.check(
+        "quick-note",
+        ok && body.contains("E2E ghi chú ✓"),
+        &format!("{body:?}"),
+    );
+    match sys::osascript("input volume of (get volume settings)")
+        .and_then(|s| s.trim().parse::<u8>().ok())
+    {
+        None => r.skip("mic", "máy không có thiết bị thu âm"),
+        Some(cur) => {
+            let (new, _) = crate::macplan::mic_toggle(cur, Some(40));
+            let _ = sys::osascript(&format!("set volume input volume {new}"));
+            let got = sys::osascript("input volume of (get volume settings)").unwrap_or_default();
+            let _ = sys::osascript(&format!("set volume input volume {cur}"));
+            r.check(
+                "mic",
+                got.trim().parse::<u8>().ok() == Some(new),
+                &format!("{cur} → {new}, đọc lại {got}"),
+            );
+        }
+    }
+
     // 5. Cửa sổ thật (cần quyền Trợ năng).
     if !sys::ax_trusted(false) {
         r.skip("window/text", "chưa có quyền Accessibility");

@@ -45,6 +45,7 @@ struct Settings {
     accent: Id,
     autostart: Id,
     updates: Id,
+    hide_icon: Id,
     mssv: Id,
     hoten: Id,
     tmpl: Id,
@@ -232,6 +233,7 @@ fn harvest(s: &mut Settings) {
         i => format!("#{:06x}", theme::ACCENT_PALETTE[(i - 1).min(7)]),
     };
     c.check_updates = get_on(s.updates);
+    c.mac_hide_icon = get_on(s.hide_icon);
     c.mssv = get_str(s.mssv).trim().to_string();
     c.ho_ten = get_str(s.hoten).trim().to_string();
     let t = get_str(s.tmpl);
@@ -464,6 +466,18 @@ unsafe fn build(win: Id, target: Id, cfg: AppConfig) -> Settings {
         y,
         260.0,
     );
+    y += 26.0;
+    let hide_icon = checkbox(
+        root,
+        &tr(
+            "Ẩn icon thanh menu (mở lại app → Cài đặt)",
+            "Hide menu bar icon (reopen app → Settings)",
+        ),
+        cfg.mac_hide_icon,
+        cx,
+        y,
+        300.0,
+    );
 
     // Cột trái: Nộp bài.
     y += 44.0;
@@ -571,6 +585,7 @@ unsafe fn build(win: Id, target: Id, cfg: AppConfig) -> Settings {
         accent,
         autostart,
         updates,
+        hide_icon,
         mssv,
         hoten,
         tmpl,

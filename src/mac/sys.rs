@@ -335,11 +335,24 @@ pub fn bgra(img: CGImageRef) -> (usize, usize, Vec<u8>) {
     }
 }
 
-#[link(name = "Vision", kind = "framework")]
-extern "C" {}
+extern "C" {
+    fn dlopen(path: *const std::ffi::c_char, mode: i32) -> *mut std::ffi::c_void;
+}
+
+/// Vision chỉ nạp khi OCR lần đầu (không link sẵn → app nghỉ nhẹ hơn).
+fn load_vision() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe {
+        dlopen(
+            c"/System/Library/Frameworks/Vision.framework/Vision".as_ptr(),
+            1, // RTLD_LAZY
+        );
+    });
+}
 
 /// OCR bằng Vision (tiếng Việt + Anh), mỗi dòng 1 câu. Không có chữ → chuỗi rỗng.
 pub fn ocr(img: CGImageRef) -> String {
+    load_vision();
     autorelease(|| unsafe {
         let req: Id = send(send(cls("VNRecognizeTextRequest"), "alloc"), "init");
         if req.is_null() {
