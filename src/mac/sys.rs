@@ -259,7 +259,12 @@ pub fn as_quote(s: &str) -> String {
 }
 
 /// Thông báo góc màn hình.
+/// Thông báo kết quả: HUD "Island" ở mép trên (mặc định) hoặc Notification Center.
 pub fn notify(title: &str, body: &str) {
+    if super::hud::enabled() {
+        super::hud::post(title, body);
+        return;
+    }
     let script = format!(
         "display notification {} with title {}",
         as_quote(body),

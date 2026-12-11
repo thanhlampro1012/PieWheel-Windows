@@ -214,6 +214,29 @@ fn run(dir: &Path) -> i32 {
         }
     }
 
+    // 4c. HUD "Island" ở giữa mép trên màn hình chính.
+    super::hud::set_enabled(true);
+    let shown = super::hud::show("PieWheel", "E2E · Đã nộp SV001_NguyenVanA.docx");
+    let fr = super::hud::visible_frame();
+    let snap = super::hud::snapshot(&dir.join("hud.png"));
+    let centered = unsafe {
+        let screen: Id = send(cls("NSScreen"), "mainScreen");
+        let sf = send_rect(screen, "frame");
+        let vis = send_rect(screen, "visibleFrame");
+        fr.is_some_and(|f| {
+            let mid = f.origin.x + f.size.width / 2.0;
+            (mid - (sf.origin.x + sf.size.width / 2.0)).abs() < 2.0
+                && f.origin.y + f.size.height <= vis.origin.y + vis.size.height
+                && f.origin.y + f.size.height > vis.origin.y + vis.size.height - 20.0
+        })
+    };
+    super::hud::close();
+    r.check(
+        "island-hud",
+        shown && snap && centered && super::hud::visible_frame().is_none(),
+        &format!("frame={fr:?} png={snap}"),
+    );
+
     // 5. Cửa sổ thật (cần quyền Trợ năng).
     if !sys::ax_trusted(false) {
         r.skip("window/text", "chưa có quyền Accessibility");

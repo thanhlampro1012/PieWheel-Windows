@@ -24,6 +24,8 @@ const T_PROFILE: isize = 4;
 const T_ADD_PROFILE: isize = 5;
 const T_DEL_PROFILE: isize = 6;
 const T_PREVIEW: isize = 7;
+const T_QUIT: isize = 8;
+const T_FOLDER: isize = 9;
 const T_DEL_ROW: isize = 100;
 
 struct RowCtl {
@@ -46,6 +48,7 @@ struct Settings {
     autostart: Id,
     updates: Id,
     hide_icon: Id,
+    island: Id,
     mssv: Id,
     hoten: Id,
     tmpl: Id,
@@ -234,6 +237,7 @@ fn harvest(s: &mut Settings) {
     };
     c.check_updates = get_on(s.updates);
     c.mac_hide_icon = get_on(s.hide_icon);
+    c.island_hud = get_on(s.island);
     c.mssv = get_str(s.mssv).trim().to_string();
     c.ho_ten = get_str(s.hoten).trim().to_string();
     let t = get_str(s.tmpl);
@@ -478,6 +482,18 @@ unsafe fn build(win: Id, target: Id, cfg: AppConfig) -> Settings {
         y,
         300.0,
     );
+    y += 26.0;
+    let island = checkbox(
+        root,
+        &tr(
+            "Thông báo kiểu Island (mép trên màn hình)",
+            "Island-style notices (top of screen)",
+        ),
+        cfg.island_hud,
+        cx,
+        y,
+        300.0,
+    );
 
     // Cột trái: Nộp bài.
     y += 44.0;
@@ -553,7 +569,26 @@ unsafe fn build(win: Id, target: Id, cfg: AppConfig) -> Settings {
     let _: () = send(pbox, "release");
 
     // Chân: trạng thái + nút.
-    let status = label(root, "", 24.0, H - 44.0, 600.0, false);
+    let status = label(root, "", 24.0, H - 44.0, 300.0, false);
+    // Khi icon thanh menu đang ẩn, đây là lối duy nhất để mở thư mục dữ liệu / thoát.
+    button(
+        root,
+        &tr("Thư mục dữ liệu", "Data folder"),
+        W - 540.0,
+        H - 48.0,
+        150.0,
+        target,
+        T_FOLDER,
+    );
+    button(
+        root,
+        &tr("Thoát PieWheel", "Quit PieWheel"),
+        W - 380.0,
+        H - 48.0,
+        150.0,
+        target,
+        T_QUIT,
+    );
     button(
         root,
         &tr("Hủy", "Cancel"),
@@ -586,6 +621,7 @@ unsafe fn build(win: Id, target: Id, cfg: AppConfig) -> Settings {
         autostart,
         updates,
         hide_icon,
+        island,
         mssv,
         hoten,
         tmpl,
@@ -649,6 +685,12 @@ fn on_act(tag: isize) {
                     }
                 }
                 T_CANCEL => close = true,
+                T_QUIT => super::app::quit(),
+                T_FOLDER => {
+                    let d = crate::config::app_data_dir();
+                    let _ = std::fs::create_dir_all(&d);
+                    super::sys::open(&[&d.to_string_lossy()]);
+                }
                 T_PREVIEW => {
                     harvest(s);
                     update_preview(s);

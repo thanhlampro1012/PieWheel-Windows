@@ -614,6 +614,13 @@ extern "C" fn on_trim(_t: *mut c_void, _i: *mut c_void) {
     }
 }
 
+/// Thoát hẳn (cả helper nếu có).
+pub(super) fn quit() -> ! {
+    stop_helper();
+    let _ = std::fs::remove_file(pid_path());
+    std::process::exit(0);
+}
+
 fn helper_path() -> Option<std::path::PathBuf> {
     let p = std::env::current_exe()
         .ok()?
@@ -628,7 +635,7 @@ fn helper_pid_path() -> std::path::PathBuf {
 /// Chế độ ẩn icon: chạy helper nghe phím (không AppKit, < 6 MB) để UI thoát khi nghỉ.
 /// Helper không tạo được event tap (thiếu quyền) → giữ UI chạy.
 fn try_handoff(a: &App) -> bool {
-    if a.open || a.tutorial.is_some() || super::settings::is_visible() || !sys::ax_trusted(false) {
+    if a.open || super::settings::is_visible() || !sys::ax_trusted(false) {
         return false;
     }
     let (Some(helper), Ok(exe)) = (helper_path(), std::env::current_exe()) else {
@@ -1562,6 +1569,7 @@ fn save(a: &mut App) {
 
 fn apply_accent(cfg: &config::AppConfig) {
     theme::set_user_accent(theme::parse_hex(&cfg.accent_color));
+    super::hud::set_enabled(cfg.island_hud);
 }
 
 fn on_menu(tag: isize) {
@@ -1632,10 +1640,7 @@ fn on_menu(tag: isize) {
             TAG_UPDATE => {
                 sys::open(&[&format!("{}/releases/latest", env!("CARGO_PKG_REPOSITORY"))]);
             }
-            TAG_QUIT => {
-                let _ = std::fs::remove_file(pid_path());
-                std::process::exit(0);
-            }
+            TAG_QUIT => quit(),
             TAG_LANG_VI | TAG_LANG_EN => {
                 a.cfg.language = if tag == TAG_LANG_VI { "vi" } else { "en" }.into();
                 save(a);
@@ -2000,7 +2005,10 @@ fn self_test(a: &mut App, shot: Option<std::path::PathBuf>) -> i32 {
     };
     ensure_panel(a);
     check(!a.panel.is_null() && !a.view.is_null(), "tạo NSPanel");
-    check(!a.status_item.is_null(), "tạo icon thanh menu");
+    check(
+        a.status_item.is_null() == a.cfg.mac_hide_icon,
+        "icon thanh menu theo cài đặt",
+    );
     check(!a.hotkey.is_null(), "đăng ký phím nóng");
     // Trạng thái mẫu: trỏ cánh 9h, vòng phụ đã bung, chip 2 đang chọn, đang hướng dẫn bước 2.
     a.open = true;
@@ -2488,7 +2496,13 @@ pub fn run() {
             let hk = macplan::hotkey_label(&app.cfg.mac_hotkey);
             sys::notify(
                 "PieWheel",
-                &format!("Giữ {hk} để mở vòng tròn · Hold {hk} to open the wheel"),
+                &if app.cfg.mac_hide_icon {
+                    format!(
+                        "Giữ {hk} để mở vòng tròn. Mở lại PieWheel (Spotlight) để vào Cài đặt. · Hold {hk} for the wheel; reopen PieWheel for Settings."
+                    )
+                } else {
+                    format!("Giữ {hk} để mở vòng tròn · Hold {hk} to open the wheel")
+                },
             );
             if !sys::ax_trusted(false) {
                 sys::ax_trusted(true);

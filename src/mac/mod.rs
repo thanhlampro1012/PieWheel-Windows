@@ -4,6 +4,7 @@ mod app;
 mod draw;
 mod e2e;
 mod ffi;
+mod hud;
 mod settings;
 mod sys;
 

@@ -127,7 +127,7 @@ jobs:
       - name: Idle memory vs bare AppKit baseline (wheel hidden)
         run: |
           D="$RUNNER_TEMP/pwidle"; mkdir -p "$D"
-          echo '{"check_updates": false}' > "$D/config.json"
+          echo '{"check_updates": false, "mac_hide_icon": false}' > "$D/config.json"
           open -n dist/PieWheel.app --args --data="$D"
           sleep 15
           PID=$(pgrep -f "dist/PieWheel.app/Contents/MacOS/piewheel" | head -1)
@@ -156,7 +156,7 @@ jobs:
       - name: Hidden-icon mode — idle helper < 6 MB, hotkey relaunches wheel, reopen shows Settings
         run: |
           D="$RUNNER_TEMP/pwhide"; mkdir -p "$D"
-          echo '{"check_updates": false, "mac_hide_icon": true}' > "$D/config.json"
+          echo '{"check_updates": false}' > "$D/config.json"   # mặc định: ẩn icon
           BIN="$PWD/dist/PieWheel.app/Contents/MacOS"
           open -n dist/PieWheel.app --args --data="$D"
           sleep 28
