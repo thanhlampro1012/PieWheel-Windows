@@ -114,9 +114,11 @@ Nếu đang chạy [Dynamic-Island-Windows](https://github.com/thanhlampro1012/D
   - tab *Chung*: MSSV / Họ tên, mẫu tên, ngôn ngữ VI/EN, phím kích hoạt, khởi động cùng Windows, tự động cập nhật;
   - tab *Profiles*: profile và hành động riêng.
 - Lần đầu chạy, PieWheel hiện hướng dẫn ngắn và mở Studio.
-- **Ghi chú nhanh & mic** (thay phần Dynamic Island trên Windows): chip *Ghi chú* mở hộp nhập, lưu kèm giờ vào `ghi_chu.md`; chip *Mic* tắt mic hoặc bật lại đúng mức cũ.
+- **Thông báo kiểu Island:** kết quả (nộp bài, OCR, ghi chú, mic…) hiện thành một viên tối ở giữa mép trên màn hình rồi tự ẩn sau khoảng 2 giây, giống HUD của Dynamic Island bên Windows. Có thể tắt để dùng Notification Center.
 
-**Ẩn icon thanh menu (RAM khi nghỉ ~1,6 MB):** sau 20 giây không dùng, PieWheel giao phím nóng cho helper nhỏ `piewheel-hotkey` (không dùng AppKit) rồi tắt giao diện. Bấm phím là vòng tròn hiện lại (lần đầu chậm hơn khoảng 0,2 giây). Muốn mở Cài đặt thì mở lại PieWheel từ Spotlight hoặc Applications.
+**Ghi chú nhanh & mic** (thay phần Dynamic Island trên Windows): chip *Ghi chú* mở hộp nhập, lưu kèm giờ vào `ghi_chu.md`; chip *Mic* tắt mic hoặc bật lại đúng mức cũ.
+
+**Ẩn icon thanh menu (mặc định, RAM khi nghỉ ~1,6 MB):** sau 20 giây không dùng, PieWheel giao phím nóng cho helper nhỏ `piewheel-hotkey` (không dùng AppKit) rồi tắt giao diện. Bấm phím là vòng tròn hiện lại (lần đầu chậm hơn khoảng 0,2 giây). Muốn mở Cài đặt thì mở lại PieWheel từ Spotlight hoặc Applications.
 
 **Tự cập nhật:** tối đa 1 lần/ngày PieWheel đọc release mới nhất trên GitHub (không gửi thông tin cá nhân).
   - Bản đã cài: tự tải file `.exe`, so **kích thước + SHA-256** với mã GitHub công bố, thay file khi bạn không dùng vòng tròn / Studio rồi tự khởi động lại. Sai ở bước nào thì giữ nguyên bản cũ.
@@ -134,7 +136,7 @@ Bản macOS dùng chung lõi logic với bản Windows (chọn cánh, vòng ph�
 2. App chưa được Apple công chứng (notarize) nên lần đầu: **chuột phải → Open → Open**.
 3. Khi được hỏi, cấp quyền **Accessibility** (để snap cửa sổ và gửi phím tắt). Nếu muốn dùng SnapLens, cấp thêm quyền **Screen Recording**. Cả hai đều có lối tắt trong menu của icon trên thanh menu.
 
-**Cách dùng:** giữ **`⌥Q`** (Option+Q), hất chuột về một cánh, rồi thả `Q`. Có thể đổi sang `⌥Space`, `⌃⌥Space` hoặc ``⌥` `` trong menu.
+**Cách dùng:** giữ **`⌥Q`** (Option+Q), hất chuột về một cánh, rồi thả `Q`. Có thể đổi sang `⌥Space`, `⌃⌥Space` hoặc ``⌥` `` trong Cài đặt. Mở lại PieWheel (Spotlight / Applications) để vào Cài đặt.
 
 | Cánh | macOS | Vòng phụ |
 | :---: | :--- | :--- |
@@ -145,7 +147,7 @@ Bản macOS dùng chung lõi logic với bản Windows (chọn cánh, vòng ph�
 | **6h** | Theo app: **Finder** → **Nộp bài** (file đang chọn) · **Trình duyệt** → Copy link tab · **VS Code** → Format · App khác → Mission Control | Copy path · Terminal · Nhật ký nộp · Link Markdown · Command Palette · **Ghi chú nhanh** · **Tắt/bật mic** |
 
 **Cửa sổ Cài đặt** (menu → *Cài đặt…*, tự mở lần đầu chạy):
-- **Chung:** ngôn ngữ, phím kích hoạt, màu nhấn, khởi động cùng máy, tự cập nhật, ẩn icon thanh menu.
+- **Chung:** ngôn ngữ, phím kích hoạt, màu nhấn, khởi động cùng máy, tự cập nhật, ẩn icon thanh menu, thông báo kiểu Island. Chân cửa sổ có nút *Thư mục dữ liệu* và *Thoát PieWheel*.
 - **Nộp bài:** MSSV, họ tên, mẫu tên file (nút *Xem* để xem trước), chế độ nộp, giới hạn MB.
 - **Profiles:** thêm / xoá profile, app áp dụng, tối đa 10 hành động (cánh, loại, giá trị, ★ ghim).
 
@@ -161,10 +163,10 @@ Dữ liệu được lưu tại `~/Library/Application Support/PieWheel/`.
 
 **Hạn chế so với Windows:**
 - macOS không cho ghim hay làm mờ cửa sổ của app khác, nên cánh 12h đổi thành Phóng to.
-- Dynamic Island là app riêng chỉ có trên Windows. Bản Mac tự làm *Ghi chú nhanh* và *Tắt/bật mic*, còn màu nhấn chọn trong Cài đặt.
+- Dynamic Island là app riêng chỉ có trên Windows. Bản Mac tự làm phần liên quan: HUD thông báo kiểu Island, *Ghi chú nhanh*, *Tắt/bật mic*, còn màu nhấn chọn trong Cài đặt.
 - RAM khi nghỉ (đo bằng *Physical footprint*, CI đo mỗi lần build):
-  - **Ẩn icon:** khoảng **1,6 MB**.
-  - **Có icon thanh menu:** khoảng 9,8 MB. Riêng icon đã tốn khoảng 3 MB, và một app AppKit rỗng có icon cũng đã 9,7 MB.
+  - **Ẩn icon (mặc định):** khoảng **1,6 MB**.
+  - **Bật icon thanh menu:** khoảng 9,8 MB. Riêng icon đã tốn khoảng 3 MB, và một app AppKit rỗng có icon cũng đã 9,7 MB.
 
 ## Build từ source
 
@@ -189,7 +191,7 @@ macOS (cần Xcode Command Line Tools):
 
 ```bash
 cargo test && cargo clippy --all-targets -- -D warnings
-bash scripts/macos_bundle.sh 2.7.0 dist        # → dist/PieWheel.app + zip (universal, ký ad-hoc)
+bash scripts/macos_bundle.sh 2.8.0 dist        # → dist/PieWheel.app + zip (universal, ký ad-hoc)
 dist/PieWheel.app/Contents/MacOS/piewheel --self-test --shot=/tmp/wheel.png
 open -W -n dist/PieWheel.app --args --data=/tmp/pw --e2e=/tmp/pw/e2e   # E2E: OCR, nộp bài, Cài đặt, snap TextEdit, Text Tools
 ```
