@@ -82,11 +82,11 @@ jobs:
 
       - name: Run Clippy (deny warnings, arm64 + x86_64)
         run: |
-          cargo clippy --all-targets -- -D warnings
-          cargo clippy --target x86_64-apple-darwin --all-targets -- -D warnings
+          cargo clippy --all-targets --features mac-helper -- -D warnings
+          cargo clippy --target x86_64-apple-darwin --all-targets --features mac-helper -- -D warnings
 
       - name: Run unit tests
-        run: cargo test
+        run: cargo test --features mac-helper
 
       - name: Build .app bundle (universal)
         run: bash scripts/macos_bundle.sh 0.0.0-ci dist
@@ -108,8 +108,8 @@ jobs:
         run: |
           BIN="$PWD/dist/PieWheel.app/Contents/MacOS/piewheel"
           DB="/Library/Application Support/com.apple.TCC/TCC.db"
-          for svc in kTCCServiceAccessibility kTCCServicePostEvent; do
-            for pair in "io.github.piewheel|0" "$BIN|1"; do
+          for svc in kTCCServiceAccessibility kTCCServicePostEvent kTCCServiceListenEvent; do
+            for pair in "io.github.piewheel|0" "$BIN|1" "$BIN-hotkey|1"; do
               client="${pair%|*}"; ctype="${pair##*|}"
               sudo sqlite3 "$DB" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, flags, last_modified) VALUES ('$svc','$client',$ctype,2,4,1,0,CAST(strftime('%s','now') AS INTEGER));" || true
             done
@@ -151,32 +151,42 @@ jobs:
           # macOS: app AppKit rỗng đã ~9-10 MB → kiểm tra phần PieWheel thêm vào (< 1 MB).
           test -n "$KB" && test -n "$BKB" && test $((KB - BKB)) -lt 1024
 
-      # Icon thanh menu tốn ~3 MB của AppKit → chế độ ẩn icon phải < 6 MB; mở lại app → Cài đặt.
-      - name: Idle memory < 6 MB with menu bar icon hidden + reopen shows Settings
+      # Icon thanh menu tốn ~3 MB và app AppKit rỗng đã ~6,4 MB → chế độ ẩn icon: UI nghỉ 20 s thì
+      # giao phím nóng cho piewheel-hotkey (không AppKit) rồi thoát. RAM nghỉ phải < 6 MB.
+      - name: Hidden-icon mode — idle helper < 6 MB, hotkey relaunches wheel, reopen shows Settings
         run: |
           D="$RUNNER_TEMP/pwhide"; mkdir -p "$D"
           echo '{"check_updates": false, "mac_hide_icon": true}' > "$D/config.json"
+          BIN="$PWD/dist/PieWheel.app/Contents/MacOS"
           open -n dist/PieWheel.app --args --data="$D"
-          sleep 15
-          PID=$(pgrep -f "dist/PieWheel.app/Contents/MacOS/piewheel" | head -1)
-          FP=$(vmmap --summary "$PID" 2>/dev/null | awk '/Physical footprint:/ {print $3; exit}')
-          footprint "$PID" 2>/dev/null | head -16 || true
+          sleep 28
+          echo "--- log ---"; cat "$D/piewheel.log"
+          if pgrep -fx "$BIN/piewheel --data=$D" >/dev/null; then echo "UI vẫn chạy sau 28 s"; exit 1; fi
+          HP=$(pgrep -f "$BIN/piewheel-hotkey" | head -1)
+          test -n "$HP"
+          FP=$(vmmap --summary "$HP" 2>/dev/null | awk '/Physical footprint:/ {print $3; exit}')
+          footprint "$HP" 2>/dev/null | head -14 || true
           KB=$(echo "$FP" | awk '/K$/ {sub("K",""); print int($1)} /M$/ {sub("M",""); print int($1*1024)}')
-          echo "PieWheel (ẩn icon) footprint=${KB} KB"
-          # Instance thứ hai → báo bản đang chạy mở Cài đặt rồi thoát.
-          perl -e 'alarm 20; exec @ARGV' dist/PieWheel.app/Contents/MacOS/piewheel --data="$D"
+          echo "Nghỉ (ẩn icon): chỉ còn piewheel-hotkey, footprint=${KB} KB"
+          test -n "$KB" && test "$KB" -lt 6144
+          # Giữ ⌥Q → helper chạy lại UI và mở vòng tròn.
+          "$BIN/piewheel" --post-hotkey-test=Alt+Q
           sleep 3
+          grep "mở vòng tròn từ piewheel-hotkey" "$D/piewheel.log"
+          pgrep -f "$BIN/piewheel-hotkey" && { echo "helper chưa thoát"; exit 1; } || true
+          pgrep -f "$BIN/piewheel --from-helper"
+          # Mở lại app khi UI đang chạy → Cài đặt.
+          perl -e 'alarm 20; exec @ARGV' "$BIN/piewheel" --data="$D"
+          sleep 2
           grep "mở Cài đặt" "$D/piewheel.log"
-          kill "$PID" || true
+          pkill -f "$BIN/piewheel" || true
           sleep 1
+          # Đối chứng: app AppKit rỗng không icon (mở qua open).
           open -n dist/PieWheel.app --args --bare-idle=noicon
           sleep 12
-          BP=$(pgrep -f "dist/PieWheel.app/Contents/MacOS/piewheel" | head -1)
-          BFP=$(vmmap --summary "$BP" 2>/dev/null | awk '/Physical footprint:/ {print $3; exit}')
-          echo "BARE AppKit không icon (open) footprint=${BFP}"
-          footprint "$BP" 2>/dev/null | sed -n '6,12p' || true
+          BP=$(pgrep -f "$BIN/piewheel --bare-idle" | head -1)
+          echo "AppKit rỗng không icon footprint=$(vmmap --summary "$BP" 2>/dev/null | awk '/Physical footprint:/ {print $3; exit}')"
           kill "$BP" || true
-          test -n "$KB" && test "$KB" -lt 6144
 
       - name: Memory floor probes (C/ObjC minimal processes)
         continue-on-error: true

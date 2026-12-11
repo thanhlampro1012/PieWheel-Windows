@@ -7,8 +7,9 @@ OUT="${2:-dist}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-cargo build --release --target aarch64-apple-darwin
-cargo build --release --target x86_64-apple-darwin
+# --features mac-helper: build thêm piewheel-hotkey (helper nghe phím cho chế độ ẩn icon).
+cargo build --release --features mac-helper --target aarch64-apple-darwin
+cargo build --release --features mac-helper --target x86_64-apple-darwin
 
 APP="$OUT/PieWheel.app"
 rm -rf "$APP"
@@ -17,6 +18,10 @@ lipo -create \
   target/aarch64-apple-darwin/release/piewheel \
   target/x86_64-apple-darwin/release/piewheel \
   -output "$APP/Contents/MacOS/piewheel"
+lipo -create \
+  target/aarch64-apple-darwin/release/piewheel-hotkey \
+  target/x86_64-apple-darwin/release/piewheel-hotkey \
+  -output "$APP/Contents/MacOS/piewheel-hotkey"
 
 # Icon: app tự vẽ iconset (cùng hình với icon Windows) → iconutil.
 ICONSET="$OUT/PieWheel.iconset"

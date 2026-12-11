@@ -192,16 +192,20 @@ pub fn minimize(pid: i32) -> bool {
 
 /// Gửi tổ hợp phím (keycode + cờ) tới app đang focus.
 pub fn post_keys(code: u16, flags: u64) {
+    post_key(code, flags, true);
+    post_key(code, flags, false);
+}
+
+/// Gửi 1 sự kiện nhấn / thả phím.
+pub fn post_key(code: u16, flags: u64, down: bool) {
     unsafe {
-        for down in [true, false] {
-            let e = CGEventCreateKeyboardEvent(std::ptr::null(), code, down);
-            if e.is_null() {
-                continue;
-            }
-            CGEventSetFlags(e, flags);
-            CGEventPost(0, e); // kCGHIDEventTap
-            CFRelease(e);
+        let e = CGEventCreateKeyboardEvent(std::ptr::null(), code, down);
+        if e.is_null() {
+            return;
         }
+        CGEventSetFlags(e, flags);
+        CGEventPost(0, e); // kCGHIDEventTap
+        CFRelease(e);
     }
 }
 

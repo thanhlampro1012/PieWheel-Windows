@@ -5,6 +5,21 @@ description = "PieWheel â€” Radial menu kÃ­nh má» native Rust cho Win
 license = "GPL-3.0-only"
 repository = "https://github.com/thanhlampro1012/PieWheel-Windows"
 edition = "2021"
+default-run = "piewheel"
+autobins = false
+
+[[bin]]
+name = "piewheel"
+path = "src/main.rs"
+
+# Helper nghe phím nóng siêu nhẹ cho macOS (chế độ ẩn icon). Chỉ build khi bật feature.
+[[bin]]
+name = "piewheel-hotkey"
+path = "src/bin/piewheel_hotkey.rs"
+required-features = ["mac-helper"]
+
+[features]
+mac-helper = []
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

@@ -815,3 +815,14 @@ pub fn e2e_snapshot(path: &std::path::Path) -> bool {
         })
     })
 }
+
+/// Cửa sổ Cài đặt đang hiện? (không giao việc cho helper khi người dùng đang sửa)
+pub fn is_visible() -> bool {
+    SETTINGS.with(|st| {
+        // Đang bận (đang mượn) → coi như đang hiện.
+        st.try_borrow().map_or(true, |g| {
+            g.as_ref()
+                .is_some_and(|s| unsafe { send::<Bool>(s.win, "isVisible") } != NO)
+        })
+    })
+}

@@ -73,6 +73,10 @@ struct App {
     tutorial: Option<usize>,
     /// Self-test: tự thoát sau thời điểm này với mã đã tính.
     self_test: Option<(Instant, i32)>,
+    /// Mở từ helper (phím đã nhấn trước khi app chạy) → dò lúc thả phím bằng trạng thái HID.
+    held_key: Option<u16>,
+    /// Không giao lại cho helper (self-test / E2E).
+    no_handoff: bool,
 }
 
 thread_local! {
@@ -389,6 +393,7 @@ extern "C" fn on_hotkey(_call: *mut c_void, event: *mut c_void, _user: *mut c_vo
 
 extern "C" fn on_tick(_t: *mut c_void, _info: *mut c_void) {
     let mut exit = None;
+    let mut release = false;
     with_app(|a| {
         if let Some((at, code)) = a.self_test {
             if Instant::now() >= at {
@@ -398,6 +403,13 @@ extern "C" fn on_tick(_t: *mut c_void, _info: *mut c_void) {
         }
         if !a.open {
             return;
+        }
+        if let Some(k) = a.held_key {
+            if !unsafe { CGEventSourceKeyState(1, k) } {
+                a.held_key = None;
+                release = true;
+                return;
+            }
         }
         if a.sticky && a.opened_at.elapsed() > Duration::from_secs(8) {
             hide(a);
@@ -411,6 +423,9 @@ extern "C" fn on_tick(_t: *mut c_void, _info: *mut c_void) {
     if let Some(code) = exit {
         log_line(&format!("macOS self-test kết thúc, mã {code}"));
         std::process::exit(code);
+    }
+    if release {
+        release_wheel();
     }
 }
 
@@ -565,6 +580,7 @@ fn schedule_trim(secs: f64) {
 }
 
 extern "C" fn on_trim(_t: *mut c_void, _i: *mut c_void) {
+    let (mut handoff, mut retry) = (false, false);
     with_app(|a| {
         let idle = !a.open && a.opened_at.elapsed() >= Duration::from_secs(IDLE_TRIM_SECS);
         if idle && !a.panel.is_null() && a.self_test.is_none() {
@@ -577,10 +593,97 @@ extern "C" fn on_trim(_t: *mut c_void, _i: *mut c_void) {
             a.panel = NIL;
             a.view = NIL;
         }
+        if idle && a.cfg.mac_hide_icon && !a.no_handoff {
+            if try_handoff(a) {
+                handoff = true;
+            } else {
+                retry = true; // đang mở Cài đặt / hướng dẫn… → thử lại sau
+            }
+        }
     });
+    if handoff {
+        let _ = std::fs::remove_file(pid_path());
+        log_line("macOS: nghỉ → giao phím nóng cho piewheel-hotkey, thoát UI");
+        std::process::exit(0);
+    }
+    if retry {
+        schedule_trim(IDLE_TRIM_SECS as f64);
+    }
     unsafe {
         malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
     }
+}
+
+fn helper_path() -> Option<std::path::PathBuf> {
+    let p = std::env::current_exe()
+        .ok()?
+        .with_file_name("piewheel-hotkey");
+    p.exists().then_some(p)
+}
+
+fn helper_pid_path() -> std::path::PathBuf {
+    config::app_data_dir().join("hotkey.pid")
+}
+
+/// Chế độ ẩn icon: chạy helper nghe phím (không AppKit, < 6 MB) để UI thoát khi nghỉ.
+/// Helper không tạo được event tap (thiếu quyền) → giữ UI chạy.
+fn try_handoff(a: &App) -> bool {
+    if a.open || a.tutorial.is_some() || super::settings::is_visible() || !sys::ax_trusted(false) {
+        return false;
+    }
+    let (Some(helper), Ok(exe)) = (helper_path(), std::env::current_exe()) else {
+        return false;
+    };
+    let mut cmd = std::process::Command::new(helper);
+    cmd.arg(&a.cfg.mac_hotkey).arg(exe);
+    if let Ok(d) = std::env::var("PIEWHEEL_DATA") {
+        cmd.arg(format!("--data={d}"));
+    }
+    let Ok(mut child) = cmd.spawn() else {
+        return false;
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    if !matches!(child.try_wait(), Ok(None)) {
+        log_line("macOS: piewheel-hotkey không chạy được (thiếu quyền?) → giữ UI");
+        return false;
+    }
+    let _ = std::fs::write(helper_pid_path(), child.id().to_string());
+    true
+}
+
+/// Dừng helper nếu đang chạy. Trả về `true` nếu có helper (= người dùng mở lại app).
+fn stop_helper() -> bool {
+    let Some(pid) = std::fs::read_to_string(helper_pid_path())
+        .ok()
+        .and_then(|s| s.trim().parse::<i32>().ok())
+    else {
+        return false;
+    };
+    let _ = std::fs::remove_file(helper_pid_path());
+    let alive = std::process::Command::new("/bin/ps")
+        .args(["-p", &pid.to_string(), "-o", "comm="])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).contains("piewheel-hotkey"))
+        .unwrap_or(false);
+    if alive {
+        unsafe {
+            kill(pid, 15);
+        }
+    }
+    alive
+}
+
+extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+/// Mở từ helper: phím nóng đang được giữ → mở vòng tròn ngay, dò lúc thả phím.
+extern "C" fn on_helper_open(_t: *mut c_void, _i: *mut c_void) {
+    log_line("macOS: mở vòng tròn từ piewheel-hotkey");
+    open_wheel();
+    with_app(|a| {
+        a.held_key = macplan::mac_combo(&a.cfg.mac_hotkey).map(|(k, _)| k);
+    });
 }
 
 const IDLE_TRIM_SECS: u64 = 20;
@@ -2211,6 +2314,19 @@ pub fn run() {
         std::process::exit(if ok { 0 } else { 1 });
     }
     // Đo "sàn" RAM của macOS (CI): app AppKit rỗng + 1 icon thanh menu, không có PieWheel.
+    // CI: giữ phím nóng 1,5 s rồi thả (kiểm tra helper ở chế độ ẩn icon).
+    if let Some(c) = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--post-hotkey-test="))
+    {
+        let Some((code, flags)) = macplan::mac_combo(c) else {
+            std::process::exit(2);
+        };
+        sys::post_key(code, flags, true);
+        std::thread::sleep(Duration::from_millis(1500));
+        sys::post_key(code, flags, false);
+        std::process::exit(0);
+    }
     let noicon = has("--bare-idle=noicon");
     if has("--bare-idle") || noicon {
         unsafe {
@@ -2279,6 +2395,13 @@ pub fn run() {
     if !self_test_mode {
         let _ = std::fs::write(pid_path(), std::process::id().to_string());
     }
+    // Chế độ ẩn icon: helper đang nghe phím mà app được mở lại (Finder / Spotlight / Dock)
+    // → dừng helper, hiện Cài đặt. Mở từ helper (bấm phím nóng) → mở vòng tròn.
+    let from_helper = has("--from-helper");
+    if !self_test_mode && stop_helper() && !from_helper {
+        log_line("macOS: mở Cài đặt (mở lại app khi helper đang chạy)");
+        open_settings_later = true;
+    }
     log_line(&format!("macOS: khởi động PieWheel {VERSION}"));
 
     let nsapp = autorelease(|| unsafe {
@@ -2346,6 +2469,8 @@ pub fn run() {
             opened_at: Instant::now(),
             tutorial: None,
             self_test: None,
+            held_key: None,
+            no_handoff: self_test_mode,
         };
         sync_status_item(&mut app);
         // Menu được điền khi mở (menuNeedsUpdate:) → không tốn RAM lúc nghỉ.
@@ -2383,6 +2508,21 @@ pub fn run() {
         }
         schedule_trim(3.0);
         schedule_trim(10.0);
+        // Chế độ ẩn icon: kiểm tra giao việc cho helper sau khi nghỉ đủ lâu.
+        schedule_trim(IDLE_TRIM_SECS as f64 + 1.0);
+        if from_helper {
+            let t = CFRunLoopTimerCreate(
+                std::ptr::null(),
+                CFAbsoluteTimeGetCurrent(),
+                0.0,
+                0,
+                0,
+                on_helper_open,
+                std::ptr::null_mut(),
+            );
+            CFRunLoopAddTimer(CFRunLoopGetMain(), t, kCFRunLoopCommonModes);
+            CFRelease(t);
+        }
         nsapp
     });
     // Pool khởi tạo đã xả → vào run loop (AppKit tự tạo pool cho mỗi sự kiện).

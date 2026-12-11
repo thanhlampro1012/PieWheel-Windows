@@ -151,6 +151,8 @@ extern "C" {
     pub fn CGEventCreateKeyboardEvent(src: CFTypeRef, key: u16, down: bool) -> CFTypeRef;
     pub fn CGEventSetFlags(e: CFTypeRef, flags: u64);
     pub fn CGEventPost(tap: u32, e: CFTypeRef);
+    /// Phím đang được giữ? (`state` 1 = HID system state)
+    pub fn CGEventSourceKeyState(state: u32, key: u16) -> bool;
     pub fn CGColorSpaceCreateDeviceRGB() -> CGColorSpaceRef;
     pub fn CGColorSpaceRelease(cs: CGColorSpaceRef);
     pub fn CGColorCreate(cs: CGColorSpaceRef, comps: *const CGFloat) -> CGColorRef;
