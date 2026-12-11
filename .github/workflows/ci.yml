@@ -151,6 +151,10 @@ jobs:
           # macOS: app AppKit rỗng đã ~9-10 MB → kiểm tra phần PieWheel thêm vào (< 1 MB).
           test -n "$KB" && test -n "$BKB" && test $((KB - BKB)) -lt 1024
 
+      - name: Memory floor probes (C/ObjC minimal processes)
+        continue-on-error: true
+        run: bash scripts/macos_mem_probe.sh "$RUNNER_TEMP/probe"
+
       - name: Self-update E2E (0.0.0-ci bundle → latest release)
         run: |
           U="$RUNNER_TEMP/upd"; rm -rf "$U"; mkdir -p "$U"
