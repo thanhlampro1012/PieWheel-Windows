@@ -2003,6 +2003,19 @@ pub fn run() {
         let ok = write_iconset(std::path::Path::new(d));
         std::process::exit(if ok { 0 } else { 1 });
     }
+    // Đo "sàn" RAM của macOS (CI): app AppKit rỗng + 1 icon thanh menu, không có PieWheel.
+    if has("--bare-idle") {
+        unsafe {
+            let nsapp: Id = send(cls("NSApplication"), "sharedApplication");
+            let _: Bool = send1(nsapp, "setActivationPolicy:", 1isize);
+            let bar: Id = send(cls("NSStatusBar"), "systemStatusBar");
+            let item: Id = send1(bar, "statusItemWithLength:", -1.0f64);
+            let _: Id = send(item, "retain");
+            let _: () = send1(send(item, "button"), "setTitle:", ns_string("PW"));
+            let _: () = send(nsapp, "run");
+        }
+        return;
+    }
     let self_test_mode = has("--self-test");
     let shot = args
         .iter()
