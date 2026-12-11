@@ -30,7 +30,7 @@ Bấm nhanh `CapsLock` vẫn bật/tắt chữ HOA như bình thường. Trong S
 
 **Vòng phụ:** trỏ vào một cánh và **giữ yên ~220 ms** → các chip hành động con bung ra; thả trên chip để chạy. Hành động bạn tự gắn (xem *Profiles*) đứng trước, chip có sẵn lấp chỗ còn lại (tối đa 6 chip/cánh).
 
-## 6 cánh
+## Tám cánh mặc định trên Windows
 
 | Cánh | Tính năng | Vòng phụ |
 | :---: | :--- | :--- |
@@ -38,11 +38,13 @@ Bấm nhanh `CapsLock` vẫn bật/tắt chữ HOA như bình thường. Trong S
 | **2h** | **SnapLens**: khoanh vùng → OCR (offline, Windows OCR), đọc QR, *Ghim ảnh* nổi trên màn hình, bóc bảng → Markdown/CSV | Ghim vùng · Kính lúp |
 | **3h / 9h** | Chia cửa sổ nửa phải / trái (hất lặp lại → 1/4 màn hình, sang màn hình phụ) | Phóng to · Thu nhỏ |
 | **10h** | **Text Tools** cho chữ đang bôi đen: Dán thuần · HOA/thường · Bỏ dấu · Format JSON | Chọn thẳng từng chế độ |
-| **6h** | Theo app: **Explorer** → Nộp bài 1 chạm · **Trình duyệt** → Copy link tab · **VS Code** → Format · App khác → Kính lúp soi màu + thước đo px | Copy path · Terminal · Link Markdown · Command Palette… (+ Ghi chú nhanh · Tắt/bật mic khi có Island) |
+| **6h** | Island · Tìm tài liệu | Tìm chữ chọn · Ghi chú · Mic |
+| **7h30** | Lịch sử SnapLens | Nhật ký nộp bài |
+| **4h30** | Theo app: **Explorer** → Nộp bài 1 chạm · **Trình duyệt** → Copy link tab · **VS Code** → Format · App khác → Kính lúp soi màu + thước đo px | Copy path · Terminal · Link Markdown · Command Palette… (+ Ghi chú nhanh · Tắt/bật mic khi có Island) |
 
 ## Nộp bài 1 chạm (cho sinh viên)
 
-Chọn file trong Explorer → cánh 6h:
+Chọn file trong Explorer rồi dùng cánh theo ứng dụng (mặc định ở 4h30).
 - Đổi tên theo mẫu, ví dụ `{MSSV}_{HoTen}`, `{MSSV}_{HoTen}_Lab{N}`. `{N}` tự tăng (Lab2 → Lab3), `{ThuMuc}` = tên thư mục.
 - Mỗi thư mục môn học nhớ mẫu riêng (`folder_templates`).
 - Chọn nhiều file → tự nén `.zip`.
@@ -106,9 +108,16 @@ Nếu đang chạy [Dynamic-Island-Windows](https://github.com/thanhlampro1012/D
 
 ### Tìm tài liệu với Kensaku (Windows)
 
-Trong profile **Học tập**, giữ phím mở PieWheel, dừng trên cánh **2h · SnapLens** rồi thả ở **Tìm tài liệu**. Nếu ứng dụng đang dùng cung cấp đoạn bôi đen qua Windows UI Automation, Island điền sẵn đoạn đó. Bạn cũng có thể gõ trực tiếp. Với profile khác, đặt `"document_search": true` trong profile ở `config.json`.
+Trên Windows, mở PieWheel rồi thả ở cánh **Island** (mặc định ở 6 giờ) để gõ truy vấn. Giữ trên cánh để chọn **Tìm chữ chọn**, Ghi chú hoặc Mic. Nếu ứng dụng cung cấp văn bản bôi đen qua Windows UI Automation, chip đầu hiển thị một phần đoạn đó. Trong profile Học tập, chip trên cánh SnapLens cũng dùng được đoạn bôi đen. Sau OCR, nút tìm trên thẻ SnapLens gửi nội dung nhận diện sang Island.
 
-Island hiển thị tối đa ba tài liệu từ chỉ mục Kensaku, kèm thư mục và trích đoạn khi có. Dùng **↑ / ↓** để chọn, **Space** khi đang chọn để xem trích đoạn dài hơn, **Enter** hoặc bấm vào kết quả để mở. **Esc** thu Island và quay lại ứng dụng trước. Khi đang gõ truy vấn, Space nhập dấu cách.
+| Thao tác | Kết quả |
+| --- | --- |
+| Mở vòng | PieWheel gửi `prewarm` để Island khởi động Kensaku khi cần. |
+| Chọn tìm tài liệu | PieWheel cho phép Island nhận focus, rồi gửi `document_search`. Island hiện tối đa sáu kết quả và nhớ bộ lọc. |
+| ↑↓, Enter, Space, Esc | Chọn, mở, xem trích đoạn hoặc quay về cửa sổ trước. |
+| Ctrl+Enter, Ctrl+C, kéo tệp | Mở thư mục chứa, chép đường dẫn hoặc thả vào ứng dụng khác. |
+
+Trong **Studio → Bố cục**, kéo cánh sang vị trí mới rồi lưu. Phím 1–8 chọn vị trí theo chiều kim đồng hồ từ 12 giờ khi vòng đang mở. Cùng trang này có tùy chọn vẩy chuột phải từ 40 px.
 
 Mở Kensaku một lần, chọn thư mục cần tìm và chờ tạo chỉ mục. Dùng bản Dynamic Island hỗ trợ `document_search`. Đặt `kensaku-cli.exe` cạnh file chạy của Island hoặc trên `PATH`. Có thể đặt biến môi trường `KENSAKU_CLI` thành đường dẫn tuyệt đối tới CLI. Với Kensaku portable, đặt CLI cạnh `kensaku.exe` và trỏ `KENSAKU_CLI` tới đó để dùng cùng chỉ mục. [Kensaku và CLI](https://github.com/yjid/kensaku)
 
