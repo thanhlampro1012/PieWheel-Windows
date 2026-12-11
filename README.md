@@ -183,7 +183,7 @@ macOS (cần Xcode Command Line Tools):
 
 ```bash
 cargo test && cargo clippy --all-targets -- -D warnings
-bash scripts/macos_bundle.sh 2.5.0 dist        # → dist/PieWheel.app + zip (universal, ký ad-hoc)
+bash scripts/macos_bundle.sh 2.6.0 dist        # → dist/PieWheel.app + zip (universal, ký ad-hoc)
 dist/PieWheel.app/Contents/MacOS/piewheel --self-test --shot=/tmp/wheel.png
 open -W -n dist/PieWheel.app --args --data=/tmp/pw --e2e=/tmp/pw/e2e   # E2E: OCR, nộp bài, Cài đặt, snap TextEdit, Text Tools
 ```
