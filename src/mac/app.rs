@@ -2211,10 +2211,15 @@ pub fn run() {
         std::process::exit(if ok { 0 } else { 1 });
     }
     // Đo "sàn" RAM của macOS (CI): app AppKit rỗng + 1 icon thanh menu, không có PieWheel.
-    if has("--bare-idle") {
+    let noicon = has("--bare-idle=noicon");
+    if has("--bare-idle") || noicon {
         unsafe {
             let nsapp: Id = send(cls("NSApplication"), "sharedApplication");
             let _: Bool = send1(nsapp, "setActivationPolicy:", 1isize);
+            if noicon {
+                let _: () = send(nsapp, "run");
+                return;
+            }
             let bar: Id = send(cls("NSStatusBar"), "systemStatusBar");
             let item: Id = send1(bar, "statusItemWithLength:", -1.0f64);
             let _: Id = send(item, "retain");
@@ -2228,6 +2233,10 @@ pub fn run() {
         .iter()
         .find_map(|a| a.strip_prefix("--shot="))
         .map(std::path::PathBuf::from);
+    // Trước kiểm tra "đang chạy": file pid nằm trong thư mục dữ liệu.
+    if let Some(d) = args.iter().find_map(|a| a.strip_prefix("--data=")) {
+        std::env::set_var("PIEWHEEL_DATA", d);
+    }
     if !self_test_mode && already_running() {
         // Bản đang chạy (có thể đang ẩn icon) → bảo nó mở Cài đặt.
         unsafe {
@@ -2256,9 +2265,6 @@ pub fn run() {
                 std::process::exit(1);
             }
         }
-    }
-    if let Some(d) = args.iter().find_map(|a| a.strip_prefix("--data=")) {
-        std::env::set_var("PIEWHEEL_DATA", d);
     }
     let e2e_dir = args
         .iter()
@@ -2376,6 +2382,7 @@ pub fn run() {
             super::e2e::schedule(dir);
         }
         schedule_trim(3.0);
+        schedule_trim(10.0);
         nsapp
     });
     // Pool khởi tạo đã xả → vào run loop (AppKit tự tạo pool cho mỗi sự kiện).
