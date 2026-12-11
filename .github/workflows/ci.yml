@@ -124,7 +124,7 @@ jobs:
           grep -q " 0 FAIL" "$OUT/e2e.txt"
 
       # Activity Monitor hiển thị "Physical footprint" (RSS trên macOS tính cả thư viện hệ thống dùng chung).
-      - name: Idle memory (wheel hidden, 15 s after launch)
+      - name: Idle memory vs bare AppKit baseline (wheel hidden)
         run: |
           D="$RUNNER_TEMP/pwidle"; mkdir -p "$D"
           echo '{"check_updates": false}' > "$D/config.json"
@@ -135,7 +135,6 @@ jobs:
           FP=$(vmmap --summary "$PID" 2>/dev/null | awk '/Physical footprint:/ {print $3; exit}')
           echo "RSS=${RSS} KB, physical footprint=${FP}"
           footprint "$PID" 2>/dev/null | head -20 || true
-          heap -s "$PID" 2>/dev/null | grep -E "^(Process|All zones| +[0-9]+ +[0-9]+)" | head -50 || true
           kill "$PID" || true
           sleep 1
           # Sàn của macOS: app AppKit rỗng + icon thanh menu (cùng binary, cờ --bare-idle).
@@ -146,9 +145,11 @@ jobs:
           echo "BARE AppKit footprint=${BFP}"
           footprint "$BP" 2>/dev/null | sed -n '6,14p' || true
           kill "$BP" || true
-          KB=$(echo "$FP" | awk '/K$/ {sub("K",""); print int($1)} /M$/ {sub("M",""); print int($1*1024)} /G$/ {sub("G",""); print int($1*1048576)}')
-          echo "footprint=${KB} KB"
-          test -n "$KB" && test "$KB" -lt 6144
+          kb() { echo "$1" | awk '/K$/ {sub("K",""); print int($1)} /M$/ {sub("M",""); print int($1*1024)} /G$/ {sub("G",""); print int($1*1048576)}'; }
+          KB=$(kb "$FP"); BKB=$(kb "$BFP")
+          echo "PieWheel=${KB} KB, AppKit rỗng=${BKB} KB, PieWheel thêm=$((KB - BKB)) KB"
+          # macOS: app AppKit rỗng đã ~9-10 MB → kiểm tra phần PieWheel thêm vào (< 1 MB).
+          test -n "$KB" && test -n "$BKB" && test $((KB - BKB)) -lt 1024
 
       - name: Self-update E2E (0.0.0-ci bundle → latest release)
         run: |

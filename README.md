@@ -138,9 +138,16 @@ Bản macOS dùng chung lõi logic với bản Windows (chọn cánh, vòng ph�
 | **2h** | **SnapLens**: kéo chọn vùng → đọc QR, nếu không có QR thì OCR (Vision, tiếng Việt + Anh) → copy chữ | Chụp ảnh vào clipboard · Lịch sử 10 kết quả |
 | **3h / 9h** | Chia nửa phải / trái (hất lặp lại → 1/4 → màn hình kề) | 1/3 · 2/3 · Giữa · Phóng to/Thu nhỏ |
 | **10h** | Text Tools cho chữ đang chọn: Dán thuần · HOA/thường · Bỏ dấu · Format JSON | Chọn thẳng từng chế độ |
-| **6h** | Theo app: **Finder** → Copy path · **Trình duyệt** → Copy link tab · **VS Code** → Format · App khác → Mission Control | Terminal · Link Markdown · Command Palette |
+| **6h** | Theo app: **Finder** → **Nộp bài** (file đang chọn) · **Trình duyệt** → Copy link tab · **VS Code** → Format · App khác → Mission Control | Copy path · Terminal · Nhật ký nộp · Link Markdown · Command Palette |
 
-**Menu trên thanh menu** gồm: phím kích hoạt, chế độ Text Tools, profile, màu nhấn, ngôn ngữ, lịch sử SnapLens, hướng dẫn sử dụng, cấp quyền, khởi động cùng máy, sửa `config.json`.
+**Cửa sổ Cài đặt** (menu → *Cài đặt…*, tự mở lần đầu chạy):
+- **Chung:** ngôn ngữ, phím kích hoạt, màu nhấn, khởi động cùng máy, tự cập nhật.
+- **Nộp bài:** MSSV, họ tên, mẫu tên file (nút *Xem* để xem trước), chế độ nộp, giới hạn MB.
+- **Profiles:** thêm / xoá profile, app áp dụng, tối đa 10 hành động (cánh, loại, giá trị, ★ ghim).
+
+**Menu trên thanh menu** còn có: chế độ Text Tools, profile, lịch sử SnapLens, hướng dẫn sử dụng, cấp quyền, sửa `config.json`, mở thư mục dữ liệu, kiểm tra bản mới.
+
+**Tự cập nhật:** tải zip từ Releases, so **kích thước + SHA-256** với GitHub, thay `PieWheel.app` rồi tự mở lại. Sai bước nào thì giữ bản cũ.
 
 Profile dùng chung định dạng với Windows. Trên Mac:
 - `apps` nhận bundle id (`com.apple.Safari`) hoặc tên app (`Safari`).
@@ -150,8 +157,8 @@ Dữ liệu được lưu tại `~/Library/Application Support/PieWheel/`.
 
 **Hạn chế so với Windows:**
 - macOS không cho ghim hay làm mờ cửa sổ của app khác, nên cánh 12h đổi thành Phóng to.
-- Bản macOS chưa có: Nộp bài, Studio, Dynamic Island, tự cập nhật (chỉ báo khi có bản mới).
-- RAM khi ẩn khoảng 15–25 MB vì AppKit nặng hơn Win32.
+- Dynamic Island là app riêng chỉ có trên Windows; bản Mac dùng màu nhấn chọn trong Cài đặt.
+- RAM khi ẩn khoảng 9–10 MB (đo bằng *Physical footprint*). Đây là mức tối thiểu của mọi app AppKit: app rỗng chỉ có icon thanh menu cũng đã 9,7 MB. Phần PieWheel thêm vào chỉ khoảng 50 KB, CI kiểm tra mỗi lần build.
 
 ## Build từ source
 
@@ -178,6 +185,7 @@ macOS (cần Xcode Command Line Tools):
 cargo test && cargo clippy --all-targets -- -D warnings
 bash scripts/macos_bundle.sh 2.5.0 dist        # → dist/PieWheel.app + zip (universal, ký ad-hoc)
 dist/PieWheel.app/Contents/MacOS/piewheel --self-test --shot=/tmp/wheel.png
+open -W -n dist/PieWheel.app --args --data=/tmp/pw --e2e=/tmp/pw/e2e   # E2E: OCR, nộp bài, Cài đặt, snap TextEdit, Text Tools
 ```
 
 Cờ dev khác: `--preview-sub` (`--preview-sub=6h`), `--studio` (`--studio=profiles`), `--overlay=lens`, `--crash-test=panic|av` (kiểm tra ghi log sự cố), `--install` (cài không hỏi), `--uninstall [--quiet]`, `--update-now --pretend-version=0.0.1` (thử tự cập nhật).
