@@ -68,6 +68,7 @@ enum Btn {
     Copy,
     Open,
     Translate,
+    Search,
     Pin,
     Table,
     Close,
@@ -191,6 +192,8 @@ fn btn_label(b: Btn, vi: bool, table_fmt: u8) -> &'static str {
     match (b, vi) {
         (Btn::Older, _) => "◀",
         (Btn::Newer, _) => "▶",
+        (Btn::Search, true) => "Tìm tài liệu",
+        (Btn::Search, false) => "Find docs",
         (Btn::Copy, _) => "Copy",
         (Btn::Pin, true) => "Ghim ảnh",
         (Btn::Pin, false) => "Pin image",
@@ -376,6 +379,26 @@ fn click(b: Btn) {
         return;
     };
     match b {
+        Btn::Search => {
+            let q: String = text.chars().take(160).collect();
+            let h = crate::actions::main_hwnd();
+            if !crate::island::command(
+                HWND(h as *mut _),
+                crate::island::Command::DocumentSearch(&q),
+            ) {
+                crate::actions::notify(
+                    h,
+                    "Island",
+                    if vi {
+                        "Island chưa sẵn sàng"
+                    } else {
+                        "Island unavailable"
+                    }
+                    .into(),
+                    true,
+                );
+            }
+        }
         Btn::Open => open_url(text.trim()),
         Btn::Translate => open_url(&textops::translate_url(&text, if vi { "vi" } else { "en" })),
         _ => {}
@@ -514,6 +537,8 @@ fn show_inner(data: CardData, vi: bool, nav: Option<usize>) {
     // Bố cục: tiêu đề · nội dung (tự xuống dòng, tối đa ~300 DIP) · hàng nút.
     let width = if data.swatch.is_some() {
         px(280.0)
+    } else if data.translate {
+        px(610.0)
     } else {
         px(400.0)
     };
@@ -562,6 +587,7 @@ fn show_inner(data: CardData, vi: bool, nav: Option<usize>) {
     }
     if data.translate {
         kinds.push(Btn::Translate);
+        kinds.push(Btn::Search);
     }
     if data.table.is_some() {
         kinds.push(Btn::Table);

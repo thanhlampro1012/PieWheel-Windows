@@ -26,6 +26,10 @@ pub const SUB_DWELL_MS: u64 = 220;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Slot {
+    #[cfg(windows)]
+    Island,
+    #[cfg(windows)]
+    History,
     /// 12h — Ghim nổi & Độ mờ cửa sổ.
     Pin,
     /// 2h — SnapLens (OCR & QR).
@@ -41,6 +45,18 @@ pub enum Slot {
 }
 
 impl Slot {
+    #[cfg(windows)]
+    pub const ALL: [Slot; 8] = [
+        Slot::Pin,
+        Slot::SnapLens,
+        Slot::SnapRight,
+        Slot::Smart,
+        Slot::Island,
+        Slot::History,
+        Slot::SnapLeft,
+        Slot::TextTools,
+    ];
+    #[cfg(not(windows))]
     pub const ALL: [Slot; 6] = [
         Slot::Pin,
         Slot::SnapLens,
@@ -54,11 +70,33 @@ impl Slot {
     pub fn angle(self) -> f32 {
         match self {
             Slot::Pin => 0.0,
-            Slot::SnapLens => 60.0,
+            Slot::SnapLens => {
+                if cfg!(windows) {
+                    45.0
+                } else {
+                    60.0
+                }
+            }
             Slot::SnapRight => 90.0,
-            Slot::Smart => 180.0,
+            Slot::Smart => {
+                if cfg!(windows) {
+                    135.0
+                } else {
+                    180.0
+                }
+            }
+            #[cfg(windows)]
+            Slot::Island => 180.0,
+            #[cfg(windows)]
+            Slot::History => 225.0,
             Slot::SnapLeft => 270.0,
-            Slot::TextTools => 300.0,
+            Slot::TextTools => {
+                if cfg!(windows) {
+                    315.0
+                } else {
+                    300.0
+                }
+            }
         }
     }
 
@@ -173,7 +211,10 @@ mod tests {
     fn cardinal_directions() {
         assert_eq!(hit_test(0.0, -100.0), Some(Slot::Pin));
         assert_eq!(hit_test(100.0, 0.0), Some(Slot::SnapRight));
+        #[cfg(not(windows))]
         assert_eq!(hit_test(0.0, 100.0), Some(Slot::Smart));
+        #[cfg(windows)]
+        assert_eq!(hit_test(0.0, 100.0), Some(Slot::Island));
         assert_eq!(hit_test(-100.0, 0.0), Some(Slot::SnapLeft));
     }
 

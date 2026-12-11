@@ -59,7 +59,7 @@ pub(crate) fn notify(main: isize, title: &str, body: String, error: bool) {
 }
 
 /// Read only the active text selection without replacing clipboard formats or sending Ctrl+C.
-fn selected_query(target: isize) -> Option<String> {
+pub(crate) fn selected_query(target: isize) -> Option<String> {
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
     use windows::Win32::UI::Accessibility::{
         CUIAutomation, IUIAutomation, IUIAutomationTextPattern, UIA_TextPatternId,
@@ -84,19 +84,27 @@ fn selected_query(target: isize) -> Option<String> {
     }
 }
 
-pub fn spawn_document_search(main: isize, target: Option<isize>, vi: bool) {
+pub fn spawn_document_search(
+    main: isize,
+    target: Option<isize>,
+    selected: Option<String>,
+    vi: bool,
+) {
     std::thread::spawn(move || {
-        let query = target
-            .filter(|_| crate::island::running())
-            .and_then(|target| {
-                // A slow accessibility provider must not delay opening the search box.
-                let (send, recv) = std::sync::mpsc::channel();
-                std::thread::spawn(move || {
-                    let _ = send.send(selected_query(target));
-                });
-                recv.recv_timeout(std::time::Duration::from_millis(150))
-                    .ok()
-                    .flatten()
+        let query = selected
+            .or_else(|| {
+                target
+                    .filter(|_| crate::island::running())
+                    .and_then(|target| {
+                        // A slow accessibility provider must not delay opening the search box.
+                        let (send, recv) = std::sync::mpsc::channel();
+                        std::thread::spawn(move || {
+                            let _ = send.send(selected_query(target));
+                        });
+                        recv.recv_timeout(std::time::Duration::from_millis(150))
+                            .ok()
+                            .flatten()
+                    })
             })
             .unwrap_or_default();
         if !crate::island::command(

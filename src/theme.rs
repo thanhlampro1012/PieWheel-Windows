@@ -39,7 +39,7 @@ pub const BG: Rgba = Rgba::hex(0x22272e, 1.0);
 pub const CARD: Rgba = Rgba::hex(0x2d333b, 1.0);
 pub const BORDER: Rgba = Rgba::hex(0x444c56, 1.0);
 pub const FG: Rgba = Rgba::hex(0xcdd9e5, 1.0);
-pub const FG_MUTED: Rgba = Rgba::hex(0x768390, 1.0);
+pub const FG_MUTED: Rgba = Rgba::hex(0xc2cedb, 1.0);
 #[cfg(test)]
 pub const ACCENT: Rgba = Rgba::hex(0x539bf5, 1.0);
 
@@ -61,6 +61,29 @@ pub fn accent() -> Rgba {
 }
 
 /// Nền cánh / chip đang chọn: accent pha tối với nền (accent mặc định → ≈ `#2f4a6e`).
+static GLASS: AtomicU32 = AtomicU32::new(0);
+pub fn set_glass(preset: &str) -> bool {
+    let id = match preset {
+        "liquid" => 1,
+        "frosted" => 2,
+        "smoked" => 3,
+        "crystal" => 4,
+        _ => 0,
+    };
+    GLASS.swap(id, Relaxed) != id
+}
+pub fn glass_enabled() -> bool {
+    GLASS.load(Relaxed) != 0
+}
+pub fn wheel_glass() -> (Rgba, f32) {
+    match GLASS.load(Relaxed) {
+        1 => (Rgba::hex(0x213142, 0.93), 14.0),
+        2 => (Rgba::hex(0x374554, 0.98), 13.0),
+        3 => (Rgba::hex(0x20252b, 0.98), 9.0),
+        4 => (Rgba::hex(0x263744, 0.91), 16.0),
+        _ => (CARD, 12.0),
+    }
+}
 pub fn accent_tint(a: f32) -> Rgba {
     BG.mix(accent(), 0.3).with_alpha(a)
 }
@@ -175,6 +198,10 @@ pub const ACCENT_COLORREF: u32 = 0x00f59b53;
 /// Glyph Segoe MDL2 Assets (có sẵn trên Windows 10 và 11).
 pub fn slot_icon(slot: Slot) -> &'static str {
     match slot {
+        #[cfg(windows)]
+        Slot::Island => "\u{E721}",
+        #[cfg(windows)]
+        Slot::History => "\u{E81C}",
         Slot::Pin => "\u{E718}",
         Slot::SnapLens => "\u{E722}",
         Slot::SnapRight => "\u{E76C}",
@@ -198,6 +225,16 @@ pub fn kind_icon(kind: &str) -> &'static str {
 
 pub fn slot_label(slot: Slot, vi: bool) -> &'static str {
     match (slot, vi) {
+        #[cfg(windows)]
+        (Slot::Island, _) => "Island",
+        #[cfg(windows)]
+        (Slot::History, b) => {
+            if b {
+                "Lịch sử"
+            } else {
+                "History"
+            }
+        }
         (Slot::Pin, true) => "Ghim nổi",
         (Slot::Pin, false) => "Pin on top",
         (Slot::SnapLens, true) => "SnapLens",

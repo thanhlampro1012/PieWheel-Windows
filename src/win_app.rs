@@ -118,6 +118,7 @@ fn config_mtime() -> Option<std::time::SystemTime> {
 /// Áp dụng cấu hình phím kích hoạt + màu nhấn. Trả `true` nếu màu nhấn vừa đổi.
 fn apply_hook_config(cfg: &AppConfig) -> bool {
     hook::CFG_CAPS.store(cfg.trigger_caps_lock, Ordering::Relaxed);
+    hook::CFG_RIGHT_FLICK.store(cfg.right_flick, Ordering::Relaxed);
     hook::CFG_ALT_RIGHT.store(cfg.trigger_alt_right_click, Ordering::Relaxed);
     hook::CFG_ALT_Q.store(cfg.trigger_alt_q, Ordering::Relaxed);
     hook::CFG_FULLSCREEN_GUARD.store(cfg.fullscreen_guard, Ordering::Relaxed);
@@ -137,14 +138,18 @@ struct App {
     target: Option<HWND>,
     scale: Spring,
     opacity: Spring,
-    hover: [Spring; 6],
+    hover: [Spring; 8],
     center_hover: Spring,
     current: Option<Slot>,
     pinned: bool,
     target_opacity: u8,
     pin_sub: String,
     last_frame: Instant,
+    reduced_motion: bool,
+    selected_text: Option<String>,
+    selection: Option<std::sync::mpsc::Receiver<Option<String>>>,
     opened_at: Instant,
+    close_from: (Instant, f32, f32),
     sticky: bool,
     taskbar_created: u32,
     /// Loại app của cửa sổ đích → cánh 6h đổi hành động (Nộp bài / Copy link / Format / Kính lúp).
@@ -184,14 +189,18 @@ impl App {
             target: None,
             scale: Spring::new(0.0, 420.0, 24.0),
             opacity: Spring::new(0.0, 600.0, 46.0),
-            hover: [hover_spring; 6],
+            hover: [hover_spring; 8],
             center_hover: hover_spring,
             current: None,
             pinned: false,
             target_opacity: 100,
             pin_sub: String::new(),
             last_frame: Instant::now(),
+            reduced_motion: false,
+            selected_text: None,
+            selection: None,
             opened_at: Instant::now(),
+            close_from: (Instant::now(), 1.0, 1.0),
             sticky: false,
             taskbar_created: 0,
             kind: context::AppKind::Other,
@@ -264,11 +273,39 @@ impl App {
     }
 
     fn open(&mut self, x: i32, y: i32) {
+        let main = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            island::prewarm(HWND(main as *mut _));
+        });
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_IDLE_TRIM);
         }
         self.maybe_reload_config();
         self.target = window_ops::target_at(x, y, self.hwnd);
+        self.reduced_motion = unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION,
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+            };
+            let mut enabled = windows::Win32::Foundation::BOOL(1);
+            SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION,
+                0,
+                Some((&mut enabled as *mut windows::Win32::Foundation::BOOL).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+            .is_ok()
+                && !enabled.as_bool()
+        };
+        self.selected_text = None;
+        self.selection = self.target.map(|h| {
+            let h = h.0 as isize;
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(actions::selected_query(h));
+            });
+            rx
+        });
         self.pinned = self.target.map(window_ops::is_topmost).unwrap_or(false);
         self.target_opacity = self.target.map(window_ops::opacity_percent).unwrap_or(100);
         self.refresh_pin_sub();
@@ -333,11 +370,18 @@ impl App {
 
         self.closing = false;
         self.sticky = false;
+        let size = self.phys_size();
+        if let Some(renderer) = self.renderer.as_mut() {
+            let image = theme::glass_enabled()
+                .then(|| crate::capture::wheel_backdrop(cx - size / 2, cy - size / 2, size))
+                .flatten();
+            renderer.set_backdrop(image);
+        }
         self.opened_at = Instant::now();
         self.current = None;
         self.close_sub();
         self.dwell = None;
-        self.scale.snap_to(0.82);
+        self.scale.snap_to(0.85);
         self.scale.target = 1.0;
         self.opacity.snap_to(0.0);
         self.opacity.target = 1.0;
@@ -430,6 +474,7 @@ impl App {
     fn begin_close(&mut self) {
         hook::set_inactive();
         hook::caps_wheel_closed();
+        self.close_from = (Instant::now(), self.scale.value, self.opacity.value);
         self.closing = true;
         self.opacity.target = 0.0;
         self.scale.target = 0.9;
@@ -443,18 +488,21 @@ impl App {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
             SetTimer(self.hwnd, TIMER_IDLE_TRIM, IDLE_TRIM_MS, None);
         }
+        if let Some(r) = self.renderer.as_mut() {
+            r.set_backdrop(None);
+        }
         self.visible = false;
         self.closing = false;
         self.target = None;
     }
 
-    fn release(&mut self) {
+    fn release(&mut self, number: Option<Slot>) {
         if !self.visible || self.closing {
             hook::set_inactive();
             return;
         }
         self.update_hover();
-        let chosen = self.current;
+        let chosen = number.or(self.current);
         // Thả quá nhanh khi chưa hất (touchpad chạm 2 ngón, bấm nhanh Alt+Q)
         // → giữ vòng tròn mở, rê chuột tới cánh rồi click trái để chọn.
         // (Giữ CapsLock thì không cần: thả ở tâm = hủy.)
@@ -479,7 +527,7 @@ impl App {
         } else {
             tutorial::Event::Cancelled
         });
-        if let Some(a) = chip {
+        if let Some(a) = chip.filter(|_| number.is_none()) {
             self.close_sub();
             self.run_sub(a);
             return;
@@ -518,6 +566,14 @@ impl App {
         // Cánh không cần cửa sổ đích.
         if slot == Slot::TextTools {
             actions::spawn_text(main, self.text_mode(), self.cfg.is_vi());
+            return;
+        }
+        if slot == Slot::Island {
+            self.run_sub(subs::SubAction::DocumentSearch);
+            return;
+        }
+        if slot == Slot::History {
+            self.run_sub(subs::SubAction::LensHistory);
             return;
         }
         let Some(target) = self.target.filter(|t| window_ops::is_valid(*t)) else {
@@ -607,6 +663,16 @@ impl App {
         self.hover[Slot::Pin.index()].velocity += 6.0;
     }
 
+    fn sector_angle(&self, slot: Slot) -> f32 {
+        let position = self
+            .cfg
+            .wheel_order
+            .iter()
+            .position(|&i| i == slot.index())
+            .unwrap_or(slot.index());
+        Slot::ALL[position].angle()
+    }
+
     fn update_hover(&mut self) {
         if self.frozen {
             return;
@@ -618,11 +684,11 @@ impl App {
         let k = self.k();
         let dx = (p.x - self.center.0) as f32 / k;
         let dy = (p.y - self.center.1) as f32 / k;
-        let main = geometry::hit_test(dx, dy);
+        let main = geometry::hit_test(dx, dy).map(|s| Slot::ALL[self.cfg.wheel_order[s.index()]]);
         let inside_ring = (dx * dx + dy * dy).sqrt() <= geometry::SUB_R_IN;
 
         if let Some(s) = self.sub_slot {
-            let hit = geometry::sub_hit(dx, dy, s.angle(), self.sub_items.len());
+            let hit = geometry::sub_hit(dx, dy, self.sector_angle(s), self.sub_items.len());
             if hit.is_some() {
                 self.current = Some(s);
                 self.sub_current = hit;
@@ -685,11 +751,27 @@ impl App {
                         "Find docs"
                     }
                     .into(),
-                    action: subs::SubAction::DocumentSearch,
+                    action: subs::SubAction::SelectedSearch,
                 },
             );
         }
         items.extend(builtin);
+        if slot == Slot::Island {
+            if let Some(value) = self.selection.as_ref().and_then(|rx| rx.try_recv().ok()) {
+                self.selected_text = value.filter(|s| !s.is_empty());
+            }
+            if let Some(text) = self.selected_text.as_ref() {
+                let prefix = if self.cfg.is_vi() { "Tìm" } else { "Find" };
+                items.retain(|i| i.action != subs::SubAction::SelectedSearch);
+                items.insert(
+                    0,
+                    subs::SubItem {
+                        action: subs::SubAction::SelectedSearch,
+                        label: format!("{prefix} ‘{}’", text.chars().take(8).collect::<String>()),
+                    },
+                );
+            }
+        }
         items.truncate(6);
         // Island không có phím tắt toàn máy → Ghi chú nhanh / Tắt mic mở từ cánh 6h
         // (xếp sau hành động riêng của profile, chỉ dùng chỗ còn trống).
@@ -752,9 +834,17 @@ impl App {
                 self.hide_now();
                 card::show_history(self.center, vi);
             }
-            DocumentSearch => {
-                self.hide_now();
-                actions::spawn_document_search(main, t, vi);
+            DocumentSearch | SelectedSearch => {
+                actions::spawn_document_search(
+                    main,
+                    if a == SelectedSearch { t } else { None },
+                    if a == SelectedSearch {
+                        self.selected_text.clone()
+                    } else {
+                        None
+                    },
+                    vi,
+                );
             }
             IslandNote | IslandMic => {
                 let c = if a == IslandNote {
@@ -819,9 +909,23 @@ impl App {
         }
         self.center_hover.target = if self.current.is_none() { 1.0 } else { 0.0 };
         self.center_hover.step(dt);
-        self.scale.step(dt);
-        self.opacity.step(dt);
-        self.sub_open.step(dt);
+        if self.closing {
+            let (since, scale, opacity) = self.close_from;
+            let t = (since.elapsed().as_secs_f32() / 0.090).min(1.0);
+            self.opacity.value = opacity * (1.0 - t);
+            self.scale.value = scale + (0.9 - scale) * t;
+        } else {
+            let t = (self.opened_at.elapsed().as_secs_f32() / 0.120).min(1.0);
+            let ease = 1.0 - (1.0 - t).powi(3);
+            self.opacity.value = ease;
+            self.scale.value = 0.85 + 0.15 * ease;
+        }
+        if self.reduced_motion {
+            self.scale.value = 1.0;
+            self.sub_open.snap_to(self.sub_open.target);
+        } else {
+            self.sub_open.step(dt);
+        }
         for (i, h) in self.sub_hover.iter_mut().enumerate() {
             h.target = if self.sub_current == Some(i) {
                 1.0
@@ -831,7 +935,7 @@ impl App {
             h.step(dt);
         }
         let chips: Vec<renderer::Chip> = match self.sub_slot {
-            Some(s) => geometry::chip_angles(s.angle(), self.sub_items.len())
+            Some(s) => geometry::chip_angles(self.sector_angle(s), self.sub_items.len())
                 .into_iter()
                 .zip(self.sub_items.iter().zip(&self.sub_hover))
                 .map(|(angle, (it, h))| renderer::Chip {
@@ -844,12 +948,12 @@ impl App {
         };
 
         let vi = self.cfg.is_vi();
-        let mut labels = [""; 6];
-        let mut subs: [Option<&str>; 6] = [None; 6];
+        let mut labels = [""; 8];
+        let mut subs: [Option<&str>; 8] = [None; 8];
         let has_target = self.target.is_some();
-        let available: [bool; 6] = std::array::from_fn(|i| match Slot::ALL[i] {
+        let available: [bool; 8] = std::array::from_fn(|i| match Slot::ALL[i] {
             Slot::Pin | Slot::SnapLeft | Slot::SnapRight => has_target,
-            Slot::TextTools | Slot::Smart | Slot::SnapLens => true,
+            Slot::Island | Slot::History | Slot::TextTools | Slot::Smart | Slot::SnapLens => true,
         });
         for (i, slot) in Slot::ALL.iter().enumerate() {
             labels[i] = match slot {
@@ -858,7 +962,7 @@ impl App {
                 _ => theme::slot_label(*slot, vi),
             };
         }
-        let icons: [&str; 6] = std::array::from_fn(|i| match Slot::ALL[i] {
+        let icons: [&str; 8] = std::array::from_fn(|i| match Slot::ALL[i] {
             Slot::Smart => theme::smart_icon(self.kind),
             s => theme::slot_icon(s),
         });
@@ -884,8 +988,27 @@ impl App {
         }
         let hint = self
             .tutorial
-            .and_then(|st| tutorial::hint(st, vi, self.trigger_name()));
+            .and_then(|st| tutorial::hint(st, vi, self.trigger_name()))
+            .or_else(|| {
+                self.dwell
+                    .filter(|(slot, t)| {
+                        Some(*slot) == self.current && t.elapsed().as_millis() >= 250
+                    })
+                    .map(|(slot, _)| {
+                        format!(
+                            "{} · {}",
+                            labels[slot.index()],
+                            if vi {
+                                "Thả để chọn"
+                            } else {
+                                "Release to select"
+                            }
+                        )
+                    })
+            });
         let view = WheelView {
+            reduced_motion: self.reduced_motion,
+            order: self.cfg.wheel_order,
             scale: self.scale.value,
             opacity: self.opacity.value,
             hover: std::array::from_fn(|i| self.hover[i].value),
@@ -956,8 +1079,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             with_app(|a| a.open(x, y));
             return LRESULT(0);
         }
+        hook::PW_NUMBER => {
+            with_app(|a| {
+                if let Some(&i) = a.cfg.wheel_order.get(wparam.0) {
+                    a.release(Some(Slot::ALL[i]));
+                }
+            });
+            return LRESULT(0);
+        }
         hook::PW_RELEASE => {
-            with_app(|a| a.release());
+            with_app(|a| a.release(None));
             return LRESULT(0);
         }
         hook::PW_CANCEL => {

@@ -94,6 +94,7 @@ enum Tog {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
+    Wheel,
     General,
     Profiles,
     /// Thư viện hành động cho hàng đang chọn.
@@ -105,6 +106,8 @@ enum Page {
 /// Mục bấm được (chuột hoặc bàn phím). Chỉ số danh sách là chỉ số tuyệt đối.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Item {
+    Sector(usize),
+    Flick,
     Toggle(Tog),
     Mode(SubmitMode),
     Lang(bool),
@@ -300,7 +303,9 @@ struct Layout {
     save: RECT,
     status: RECT,
     // Thanh tab (nằm trên hàng tiêu đề).
-    tabs: [RECT; 3],
+    tabs: [RECT; 4],
+    sectors: [RECT; 8],
+    flick: RECT,
     // Tab Profiles.
     prof_rows: [RECT; LIST_ROWS],
     prof_add: RECT,
@@ -410,7 +415,13 @@ fn layout(k: f32) -> Layout {
             W - PAD * 2.0 - 160.0 - 96.0 * 2.0 - 20.0,
             34.0,
         ),
-        tabs: std::array::from_fn(|i| r(196.0 + i as f32 * 104.0, 16.0, 104.0, 32.0)),
+        tabs: std::array::from_fn(|i| r(184.0 + i as f32 * 98.0, 16.0, 98.0, 32.0)),
+        sectors: std::array::from_fn(|i| {
+            let (x, y) =
+                crate::geometry::polar(320.0, 240.0, 122.0, crate::geometry::Slot::ALL[i].angle());
+            r(x - 50.0, y - 18.0, 100.0, 36.0)
+        }),
+        flick: r(210.0, 398.0, 220.0, 30.0),
         prof_rows: std::array::from_fn(|i| r(PAD, 62.0 + i as f32 * 32.0, lw, 30.0)),
         prof_add: r(PAD, 322.0, half, 30.0),
         prof_del: r(PAD + lw / 2.0 + 2.0, 322.0, half, 30.0),
@@ -465,6 +476,9 @@ impl Layout {
         if c(&self.tabs[1]) {
             return Some(Item::Tab(Page::Profiles));
         }
+        if c(&self.tabs[3]) {
+            return Some(Item::Tab(Page::Wheel));
+        }
         if c(&self.tabs[2]) {
             return Some(Item::Tab(Page::History));
         }
@@ -475,6 +489,13 @@ impl Layout {
             return Some(Item::Cancel);
         }
         match page {
+            Page::Wheel => {
+                if c(&self.flick) {
+                    Some(Item::Flick)
+                } else {
+                    at(&self.sectors).map(Item::Sector)
+                }
+            }
             Page::History => {
                 if c(&self.open_json) {
                     Some(Item::HistLog)
@@ -560,6 +581,7 @@ struct Studio {
     kf: Option<Item>,
     hover: Option<Item>,
     tracking: bool,
+    wheel_drag: Option<usize>,
     status: String,
     /// `true` = thông báo thành công (màu accent), `false` = lỗi (màu đỏ).
     status_ok: bool,
@@ -897,6 +919,7 @@ impl Studio {
     }
 
     fn show_page(&mut self, page: Page) {
+        self.wheel_drag = None;
         if self.page == page {
             return;
         }
@@ -1025,8 +1048,13 @@ impl Studio {
             Stop::It(Tab(Page::General)),
             Stop::It(Tab(Page::Profiles)),
             Stop::It(Tab(Page::History)),
+            Stop::It(Tab(Page::Wheel)),
         ];
         match self.page {
+            Page::Wheel => {
+                v.extend((0..8).map(|i| Stop::It(Sector(i))));
+                v.push(Stop::It(Flick));
+            }
             Page::History => {
                 if !self.hist.is_empty() {
                     v.push(Stop::It(HistRow(self.hist_hi)));
@@ -1104,9 +1132,9 @@ impl Studio {
     fn key(&mut self, from: HWND, vk: VIRTUAL_KEY, shift: bool, ctrl: bool) -> KeyAct {
         // Ctrl+Tab: đổi tab Chung → Profiles → Lịch sử (Ctrl+Shift+Tab: ngược lại).
         if vk == VK_TAB && ctrl {
-            let order = [Page::General, Page::Profiles, Page::History];
+            let order = [Page::General, Page::Profiles, Page::History, Page::Wheel];
             let cur = order.iter().position(|p| *p == self.page).unwrap_or(1);
-            let next = order[(cur + if shift { 2 } else { 1 }) % 3];
+            let next = order[(cur + if shift { 3 } else { 1 }) % 4];
             self.show_page(next);
             self.invalidate();
             return KeyAct::Done;
@@ -1362,6 +1390,9 @@ impl Studio {
             Item::Cancel => l.cancel,
             Item::OpenJson => l.open_json,
             Item::Close => l.close,
+            Item::Sector(i) => l.sectors[i],
+            Item::Flick => l.flick,
+            Item::Tab(Page::Wheel) => l.tabs[3],
             Item::Tab(Page::General) => l.tabs[0],
             Item::Tab(Page::History) => l.tabs[2],
             Item::Tab(_) => l.tabs[1],
@@ -1460,6 +1491,7 @@ impl Studio {
             Page::General => 0,
             Page::Profiles | Page::Library => 1,
             Page::History => 2,
+            Page::Wheel => 3,
         };
         self.segment(
             dc,
@@ -1468,15 +1500,49 @@ impl Studio {
                 tr(vi, "Chung", "General"),
                 "Profiles",
                 tr(vi, "Lịch sử", "History"),
+                tr(vi, "Bố cục", "Wheel"),
             ],
             tab,
             [
                 self.hover == Some(Item::Tab(Page::General)),
                 self.hover == Some(Item::Tab(Page::Profiles)),
                 self.hover == Some(Item::Tab(Page::History)),
+                self.hover == Some(Item::Tab(Page::Wheel)),
             ],
         );
         match self.page {
+            Page::Wheel => {
+                for (i, &slot) in self.cfg.wheel_order.iter().enumerate() {
+                    let slot = crate::geometry::Slot::ALL[slot];
+                    let label = format!("{}  {}", i + 1, theme::slot_label(slot, vi));
+                    self.button(
+                        dc,
+                        l.sectors[i],
+                        &label,
+                        self.wheel_drag == Some(i),
+                        self.hover == Some(Item::Sector(i)),
+                    );
+                }
+                self.button(
+                    dc,
+                    l.flick,
+                    tr(vi, "Vẩy chuột phải", "Right-button flick"),
+                    self.cfg.right_flick,
+                    self.hover == Some(Item::Flick),
+                );
+                gdi::text(
+                    dc,
+                    tr(
+                        vi,
+                        "Kéo một cánh sang vị trí mới",
+                        "Drag a sector onto its new position",
+                    ),
+                    l.sections[0].0,
+                    self.font,
+                    theme::FG,
+                    DT_LEFT | DT_SINGLELINE,
+                );
+            }
             Page::History => self.paint_history(dc),
             Page::General => self.paint_general(dc),
             Page::Profiles => {
@@ -1492,6 +1558,7 @@ impl Studio {
         // Chân trang.
         gdi::fill(dc, l.separator, theme::BORDER);
         match self.page {
+            Page::Wheel => {}
             Page::General => self.link(
                 dc,
                 l.open_json,
@@ -1972,7 +2039,10 @@ impl Studio {
             self.chip(
                 dc,
                 l.row_slot[i],
-                &a.slot,
+                &profiles::slot_of(&a.slot)
+                    .and_then(|slot| self.cfg.wheel_order.iter().position(|&i| i == slot.index()))
+                    .map(|i| format!("{}", i + 1))
+                    .unwrap_or_else(|| a.slot.clone()),
                 self.hover == Some(Item::RowSlot(i)),
             );
             self.chip(
@@ -2004,8 +2074,8 @@ impl Studio {
                 dc,
                 tr(
                     vi,
-                    "Chưa nộp bài nào — chọn file trong Explorer rồi hất cánh 6h.",
-                    "No submissions yet — select a file in Explorer, then flick to 6 o'clock.",
+                    "Chưa nộp bài nào — chọn file trong Explorer rồi chọn cánh theo ứng dụng.",
+                    "No submissions yet — select a file in Explorer, then select the app action.",
                 ),
                 r,
                 self.font_small,
@@ -2299,6 +2369,14 @@ fn click(item: Item) {
         s.status.clear();
         s.status_ok = false;
         match item {
+            Item::Sector(i) => {
+                if let Some(start) = s.wheel_drag.take() {
+                    s.cfg.wheel_order.swap(start, i);
+                } else {
+                    s.wheel_drag = Some(i);
+                }
+            }
+            Item::Flick => s.cfg.right_flick = !s.cfg.right_flick,
             Item::Toggle(t) => s.flip(t),
             Item::Mode(m) => s.cfg.submit_mode = m,
             Item::Lang(vi) => s.cfg.language = if vi { "vi" } else { "en" }.into(),
@@ -2518,6 +2596,25 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             with_studio(|s| s.wheel(p.x, p.y, delta));
             return LRESULT(0);
         }
+        windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN => {
+            let (x, y) = lparam_xy(lparam);
+            if with_studio(|s| {
+                if let Some(Item::Sector(i)) =
+                    s.lay.hit(s.page, x, y, s.list_top, s.lib_top, s.hist_top)
+                {
+                    s.wheel_drag = Some(i);
+                    s.invalidate();
+                    true
+                } else {
+                    false
+                }
+            }) == Some(true)
+            {
+                windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(hwnd);
+                return LRESULT(0);
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
         WM_LBUTTONUP => {
             let (x, y) = lparam_xy(lparam);
             let item = with_studio(|s| {
@@ -2525,6 +2622,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 s.lay.hit(s.page, x, y, s.list_top, s.lib_top, s.hist_top)
             })
             .flatten();
+            if with_studio(|s| s.page == Page::Wheel && s.wheel_drag.is_some()) == Some(true) {
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+                if !matches!(item, Some(Item::Sector(_))) {
+                    with_studio(|s| {
+                        s.wheel_drag = None;
+                        s.invalidate();
+                    });
+                    return LRESULT(0);
+                }
+            }
             if let Some(item) = item {
                 click(item);
             }
@@ -2825,6 +2932,7 @@ fn open_at(page: Page) {
                 kf: None,
                 hover: None,
                 tracking: false,
+                wheel_drag: None,
                 status: String::new(),
                 status_ok: false,
                 hint: "",

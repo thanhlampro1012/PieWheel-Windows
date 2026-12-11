@@ -12,6 +12,31 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
+/// Average the small region under the wheel once per opening for the glass fill.
+pub fn wheel_backdrop(x: i32, y: i32, size: i32) -> Option<Image> {
+    use windows::Win32::Graphics::Gdi::{GdiFlush, SetStretchBltMode, StretchBlt, HALFTONE};
+    let tile = Dib::new(24, 24)?;
+    unsafe {
+        let screen = GetDC(None);
+        if screen.is_invalid() {
+            return None;
+        }
+        SetStretchBltMode(tile.dc(), HALFTONE);
+        let result = StretchBlt(tile.dc(), 0, 0, 24, 24, screen, x, y, size, size, SRCCOPY);
+        ReleaseDC(None, screen);
+        if !result.as_bool() {
+            return None;
+        }
+        let _ = GdiFlush();
+    }
+    tile.crop(RECT {
+        left: 0,
+        top: 0,
+        right: 24,
+        bottom: 24,
+    })
+}
+
 /// Ảnh BGRA thuần (không giữ handle GDI) — gửi được sang thread khác.
 #[derive(Clone)]
 pub struct Image {

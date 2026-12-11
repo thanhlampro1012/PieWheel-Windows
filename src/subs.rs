@@ -35,6 +35,7 @@ pub enum SubAction {
     /// Dynamic Island: ô Ghi chú nhanh & Hẹn giờ.
     IslandNote,
     DocumentSearch,
+    SelectedSearch,
     /// Dynamic Island: tắt / bật micro toàn máy.
     IslandMic,
 }
@@ -104,6 +105,18 @@ pub fn items_for(slot: Slot, kind: AppKind, vi: bool) -> Vec<SubItem> {
                 action: Text(*m),
             })
             .collect(),
+        #[cfg(windows)]
+        Slot::Island => vec![
+            item(vi, "Tìm tài liệu", "Find docs", DocumentSearch),
+            item(vi, "Tìm chữ chọn", "Find selected", SelectedSearch),
+            item(vi, "Ghi chú", "Note", IslandNote),
+            item(vi, "Mic", "Mic", IslandMic),
+        ],
+        #[cfg(windows)]
+        Slot::History => vec![
+            item(vi, "SnapLens", "SnapLens", LensHistory),
+            item(vi, "Nhật ký nộp", "Submit log", SubmitLog),
+        ],
         Slot::Smart => match kind {
             AppKind::Explorer => vec![
                 item(vi, "Copy path", "Copy path", ExplorerCopyPath),

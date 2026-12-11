@@ -16,6 +16,8 @@ pub struct AppConfig {
     /// Kích hoạt mặc định: giữ `CapsLock` (bấm nhanh vẫn bật/tắt chữ HOA).
     pub trigger_caps_lock: bool,
     /// (Tùy chọn) Kích hoạt bằng giữ `Alt + Chuột phải`.
+    pub right_flick: bool,
+    pub wheel_order: [usize; 8],
     pub trigger_alt_right_click: bool,
     /// (Tùy chọn) Kích hoạt bằng giữ `Alt + Q`.
     pub trigger_alt_q: bool,
@@ -66,6 +68,8 @@ impl Default for AppConfig {
         Self {
             language: "vi".to_string(),
             trigger_caps_lock: true,
+            right_flick: false,
+            wheel_order: std::array::from_fn(|i| i),
             trigger_alt_right_click: false,
             trigger_alt_q: false,
             fullscreen_guard: true,
@@ -119,7 +123,14 @@ pub fn config_file_path() -> &'static Path {
 
 /// Parse cấu hình từ chuỗi JSON; thiếu trường nào dùng mặc định trường đó.
 pub fn parse_config(json: &str) -> Option<AppConfig> {
-    serde_json::from_str::<AppConfig>(json).ok()
+    let mut cfg = serde_json::from_str::<AppConfig>(json).ok()?;
+    let mut sorted = cfg.wheel_order;
+    sorted.sort_unstable();
+    let identity = std::array::from_fn(|i| i);
+    if sorted != identity {
+        cfg.wheel_order = identity;
+    }
+    Some(cfg)
 }
 
 pub fn load_config() -> AppConfig {
@@ -158,6 +169,14 @@ pub fn save_config(cfg: &AppConfig) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_saved_wheel_layout() {
+        let cfg = parse_config(r#"{"wheel_order":[4,1,2,3,0,5,6,7]}"#).unwrap();
+        assert_eq!(cfg.wheel_order[0], 4);
+        let bad = parse_config(r#"{"wheel_order":[4,1,2,3,4,5,6,99]}"#).unwrap();
+        assert_eq!(bad.wheel_order, AppConfig::default().wheel_order);
+    }
 
     #[test]
     fn missing_fields_use_defaults() {

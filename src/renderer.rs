@@ -56,18 +56,20 @@ pub struct Chip<'a> {
 }
 
 pub struct WheelView<'a> {
+    pub reduced_motion: bool,
+    pub order: [usize; 8],
     /// Hệ số phóng to tổng thể (lò xo mở).
     pub scale: f32,
     /// Độ đậm tổng thể 0..1.
     pub opacity: f32,
     /// Mức highlight từng cánh 0..1 (theo thứ tự `Slot::ALL`).
-    pub hover: [f32; 6],
+    pub hover: [f32; 8],
     /// Mức highlight vùng tâm (Hủy) 0..1.
     pub center_hover: f32,
     /// Nhãn từng cánh.
-    pub labels: [&'a str; 6],
+    pub labels: [&'a str; 8],
     /// Icon từng cánh (Segoe MDL2 Assets).
-    pub icons: [&'a str; 6],
+    pub icons: [&'a str; 8],
     /// Vòng phụ đang mở (rỗng = không có).
     pub chips: &'a [Chip<'a>],
     /// Tiến độ bung vòng phụ 0..1 (lò xo).
@@ -75,11 +77,11 @@ pub struct WheelView<'a> {
     /// Tên profile hiện dưới nút Hủy ở tâm.
     pub center_label: Option<&'a str>,
     /// Dòng phụ dưới nhãn (vd "75%", "Sắp có").
-    pub sublabels: [Option<&'a str>; 6],
+    pub sublabels: [Option<&'a str>; 8],
     /// Cánh 12h đang ở trạng thái đã ghim (vẽ viền accent).
     pub pinned: bool,
     /// Cánh nào đang dùng được trong ngữ cảnh hiện tại.
-    pub available: [bool; 6],
+    pub available: [bool; 8],
     /// Gợi ý hướng dẫn lần đầu (dải trên cùng cửa sổ, không đè vòng phụ).
     pub hint: Option<&'a str>,
 }
@@ -96,6 +98,7 @@ pub struct Renderer {
     ),
     brush: ID2D1SolidColorBrush,
     shadow: ID2D1RadialGradientBrush,
+    backdrop: Option<windows::Win32::Graphics::Direct2D::ID2D1BitmapBrush1>,
     sectors: Vec<ID2D1PathGeometry1>,
     fmt_icon: IDWriteTextFormat,
     fmt_label: IDWriteTextFormat,
@@ -360,6 +363,7 @@ impl Renderer {
                 _dcomp: (dcomp, target, visual),
                 brush,
                 shadow,
+                backdrop: None,
                 sectors,
                 fmt_icon,
                 fmt_label,
@@ -433,6 +437,43 @@ impl Renderer {
         unsafe { self.brush.SetColor(&color(c)) };
     }
 
+    pub fn set_backdrop(&mut self, image: Option<crate::capture::Image>) {
+        self.backdrop = image.and_then(|image| unsafe {
+            use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                ..Default::default()
+            };
+            let pixels = self
+                .dc
+                .CreateBitmap(
+                    D2D_SIZE_U {
+                        width: image.w as u32,
+                        height: image.h as u32,
+                    },
+                    Some(image.bgra.as_ptr().cast()),
+                    image.w as u32 * 4,
+                    &props,
+                )
+                .ok()?;
+            let brush = self.dc.CreateBitmapBrush(&pixels, None, None).ok()?;
+            let zoom = WINDOW_DIP / image.w as f32;
+            brush.SetTransform(&Matrix3x2 {
+                M11: zoom,
+                M12: 0.0,
+                M21: 0.0,
+                M22: zoom,
+                M31: -WINDOW_DIP / 2.0,
+                M32: -WINDOW_DIP / 2.0,
+            });
+            Some(brush)
+        });
+    }
     fn set_transform(&self, s: f32, tx: f32, ty: f32) {
         let m = Matrix3x2 {
             M11: s,
@@ -495,20 +536,30 @@ impl Renderer {
             );
 
             // 6 cánh.
-            for (i, slot) in Slot::ALL.iter().enumerate() {
+            for (position, slot) in Slot::ALL.iter().enumerate() {
+                let i = v.order[position];
                 let h = v.hover[i].clamp(0.0, 1.2);
-                let push = 7.0 * h;
+                let motion = if v.reduced_motion { 0.0 } else { h };
+                let push = 7.0 * motion;
                 let (dx, dy) = geometry::polar(0.0, 0.0, push, slot.angle());
-                self.set_transform(s, c + dx * s, c + dy * s);
-                let geo = &self.sectors[i];
+                self.set_transform(s * (1.0 + 0.06 * motion.min(1.0)), c + dx * s, c + dy * s);
+                let geo = &self.sectors[position];
                 let avail = v.available[i];
 
-                let base = theme::CARD.with_alpha(0.95 * op);
+                let glass = theme::wheel_glass().0;
+                let tint = if let Some(brush) = &self.backdrop {
+                    brush.SetOpacity(op);
+                    self.dc.FillGeometry(geo, brush, None);
+                    glass.a * 0.89
+                } else {
+                    glass.a
+                };
+                let base = glass.with_alpha(tint * op);
                 let fill = base.mix(theme::accent_tint(0.97 * op), h.min(1.0));
                 self.set(fill);
                 self.dc.FillGeometry(geo, &self.brush, None);
 
-                let pinned_ring = *slot == Slot::Pin && v.pinned;
+                let pinned_ring = Slot::ALL[i] == Slot::Pin && v.pinned;
                 let stroke = if pinned_ring {
                     theme::accent().with_alpha(op)
                 } else {
@@ -585,8 +636,8 @@ impl Renderer {
                 };
                 let rr = D2D1_ROUNDED_RECT {
                     rect,
-                    radiusX: CHIP_H / 2.0,
-                    radiusY: CHIP_H / 2.0,
+                    radiusX: theme::wheel_glass().1.min(CHIP_H / 2.0),
+                    radiusY: theme::wheel_glass().1.min(CHIP_H / 2.0),
                 };
                 self.set(
                     theme::CARD
@@ -660,7 +711,7 @@ impl Renderer {
                     radiusX: 13.0,
                     radiusY: 13.0,
                 };
-                self.set(theme::accent().mix(theme::BG, 0.35).with_alpha(0.97 * op));
+                self.set(theme::accent_tint(0.98 * op));
                 self.dc.FillRoundedRectangle(&rr, &self.brush);
                 self.set(theme::accent().with_alpha(op));
                 self.dc.DrawRoundedRectangle(&rr, &self.brush, 1.0, None);

@@ -93,6 +93,9 @@ pub fn command_payload(c: Command) -> String {
     .unwrap_or_default()
 }
 
+pub fn prewarm(from: HWND) {
+    send_json(from, r#"{"v":1,"app":"PieWheel","kind":"prewarm"}"#);
+}
 fn find_island() -> Option<HWND> {
     let h = unsafe { FindWindowW(w!("DynamicRustNativeIsland"), PCWSTR::null()) }.ok()?;
     (!h.0.is_null()).then_some(h)
@@ -243,6 +246,15 @@ pub fn sync_theme() -> bool {
         return false;
     };
     let mut changed = false;
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) {
+        changed |= crate::theme::set_glass(
+            value
+                .get("glassPreset")
+                .or_else(|| value.get("glass_preset"))
+                .and_then(|s| s.as_str())
+                .unwrap_or_default(),
+        );
+    }
     if let Some(rgb) = accent_from_config(&json) {
         changed |= crate::theme::set_accent(rgb);
     }

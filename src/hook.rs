@@ -20,6 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 /// Mở vòng tròn. `lParam` = toạ độ con trỏ đóng gói (xem [`pack_point`]).
+pub const PW_NUMBER: u32 = WM_APP + 65;
 pub const PW_OPEN: u32 = WM_APP + 1;
 /// Thả nút kích hoạt → chạy hành động đang trỏ.
 pub const PW_RELEASE: u32 = WM_APP + 2;
@@ -46,10 +47,13 @@ static SOURCE: AtomicU8 = AtomicU8::new(0);
 /// Chế độ "chạm nhanh": vòng tròn giữ nguyên mở, click trái để chọn.
 static STICKY: AtomicBool = AtomicBool::new(false);
 /// Đã nuốt sự kiện nhấn → phải nuốt luôn sự kiện thả tương ứng.
+static NUMBER_KEYS: AtomicU8 = AtomicU8::new(0);
 static SWALLOW_LUP: AtomicBool = AtomicBool::new(false);
 static SWALLOW_RUP: AtomicBool = AtomicBool::new(false);
 static SWALLOW_QUP: AtomicBool = AtomicBool::new(false);
 
+pub static CFG_RIGHT_FLICK: AtomicBool = AtomicBool::new(false);
+thread_local! {static FLICK:std::cell::Cell<Option<(i32,i32)>>=const{std::cell::Cell::new(None)};}
 pub static CFG_CAPS: AtomicBool = AtomicBool::new(true);
 pub static CFG_ALT_RIGHT: AtomicBool = AtomicBool::new(false);
 pub static CFG_ALT_Q: AtomicBool = AtomicBool::new(false);
@@ -170,6 +174,39 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                     }
                     return LRESULT(1);
                 }
+                WM_RBUTTONDOWN if CFG_RIGHT_FLICK.load(Ordering::Relaxed) && can_open_now() => {
+                    FLICK.set(Some((info.pt.x, info.pt.y)));
+                    return LRESULT(1);
+                }
+                windows::Win32::UI::WindowsAndMessaging::WM_MOUSEMOVE if FLICK.get().is_some() => {
+                    let (x, y) = FLICK.get().unwrap();
+                    let (dx, dy) = ((info.pt.x - x) as f32, (info.pt.y - y) as f32);
+                    if dx.hypot(dy) >= 40.0 && try_open(Source::Mouse, x, y) {
+                        FLICK.set(None);
+                        SWALLOW_RUP.store(true, Ordering::Release);
+                        if let Some(slot) = crate::geometry::hit_test(dx, dy) {
+                            post(PW_NUMBER, slot.index(), 0);
+                        }
+                        return LRESULT(1);
+                    }
+                }
+                WM_RBUTTONUP if FLICK.take().is_some() => {
+                    use windows::Win32::UI::Input::KeyboardAndMouse::{
+                        INPUT_MOUSE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT,
+                    };
+                    let clicks =
+                        [MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP].map(|dwflags| INPUT {
+                            r#type: INPUT_MOUSE,
+                            Anonymous: INPUT_0 {
+                                mi: MOUSEINPUT {
+                                    dwFlags: dwflags,
+                                    ..Default::default()
+                                },
+                            },
+                        });
+                    SendInput(&clicks, std::mem::size_of::<INPUT>() as i32);
+                    return LRESULT(1);
+                }
                 WM_MOUSEWHEEL if is_active() => {
                     let delta = (info.mouseData >> 16) as u16 as i16;
                     post(PW_WHEEL, delta as u16 as usize, 0);
@@ -200,6 +237,19 @@ unsafe extern "system" fn key_proc(code: i32, wparam: WPARAM, lparam: LPARAM) ->
             let msg = wparam.0 as u32;
             let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
             let up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+            if (0x31..=0x38).contains(&info.vkCode) {
+                let index = info.vkCode - 0x31;
+                let mask = 1u8 << index;
+                if up && NUMBER_KEYS.fetch_and(!mask, Ordering::Relaxed) & mask != 0 {
+                    return LRESULT(1);
+                }
+                if down && (is_active() || NUMBER_KEYS.load(Ordering::Relaxed) & mask != 0) {
+                    if NUMBER_KEYS.fetch_or(mask, Ordering::Relaxed) & mask == 0 {
+                        post(PW_NUMBER, index as usize, 0);
+                    }
+                    return LRESULT(1);
+                }
+            }
             if CFG_CAPS.load(Ordering::Relaxed) {
                 let act = CAPS.with(|c| {
                     let mut c = c.try_borrow_mut().ok()?;

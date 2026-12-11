@@ -142,6 +142,8 @@ pub fn md_link(title: &str, url: &str) -> String {
 /// Icon cánh (emoji / ký hiệu có sẵn trên mọi máy Mac).
 pub fn slot_icon(slot: Slot, kind: AppKind) -> &'static str {
     match slot {
+        #[cfg(windows)]
+        Slot::Island | Slot::History => "🔍",
         Slot::Pin => "⤢",
         Slot::SnapLens => "🔍",
         Slot::SnapRight => "▶︎",
@@ -175,6 +177,8 @@ pub fn petal(
 ) -> (&'static str, MacAction) {
     let t = |v: &'static str, e: &'static str| if vi { v } else { e };
     match slot {
+        #[cfg(windows)]
+        Slot::Island | Slot::History => ("SnapLens", MacAction::Lens),
         Slot::Pin => (t("Phóng to", "Maximize"), MacAction::Maximize),
         Slot::SnapLens => ("SnapLens", MacAction::Lens),
         Slot::SnapRight => (t("Nửa phải", "Snap right"), MacAction::Snap(Side::Right)),
@@ -201,6 +205,8 @@ pub fn sublabel(slot: Slot, _vi: bool) -> Option<&'static str> {
 pub fn chips(slot: Slot, kind: AppKind, vi: bool) -> Vec<Chip> {
     use MacAction::*;
     match slot {
+        #[cfg(windows)]
+        Slot::Island | Slot::History => vec![chip(vi, "Lịch sử", "History", LensHistory)],
         Slot::Pin => vec![
             chip(vi, "Giữa", "Center", Place(crate::layout::Place::Center)),
             chip(vi, "Màn hình kế", "Next display", NextDisplay),
@@ -655,13 +661,14 @@ mod tests {
         assert_eq!(t.sub_current, Some(1));
         assert_eq!(t.current, Some(Slot::Pin));
         // Sang cánh 6h → đóng vòng phụ.
-        t.update(0.0, 90.0, 400, 3);
+        let (x, y) = geometry::polar(0.0, 0.0, 90.0, Slot::Smart.angle());
+        t.update(x, y, 400, 3);
         assert_eq!(t.sub_slot, None);
         assert_eq!(t.current, Some(Slot::Smart));
         // Cánh không có chip → không hỏi lại.
-        assert_eq!(t.update(0.0, 90.0, 700, 0), Track::WantSub(Slot::Smart));
+        assert_eq!(t.update(x, y, 700, 0), Track::WantSub(Slot::Smart));
         t.no_sub(Slot::Smart);
-        assert_eq!(t.update(0.0, 90.0, 5000, 0), Track::Moved);
+        assert_eq!(t.update(x, y, 5000, 0), Track::Moved);
         // Về tâm.
         t.update(0.0, 5.0, 5100, 0);
         assert_eq!(t.current, None);

@@ -126,6 +126,10 @@ pub fn slot_of(s: &str) -> Option<Slot> {
         "12h" | "12" => Some(Slot::Pin),
         "2h" | "2" => Some(Slot::SnapLens),
         "3h" | "3" => Some(Slot::SnapRight),
+        #[cfg(windows)]
+        "island" => Some(Slot::Island),
+        #[cfg(windows)]
+        "history" => Some(Slot::History),
         "6h" | "6" => Some(Slot::Smart),
         "9h" | "9" => Some(Slot::SnapLeft),
         "10h" | "10" => Some(Slot::TextTools),
@@ -243,6 +247,9 @@ pub fn mac_defaults() -> Vec<Profile> {
 }
 
 /// Thứ tự cánh / loại khi bấm chip để đổi trong Studio.
+#[cfg(windows)]
+pub const SLOTS: [&str; 8] = ["12h", "2h", "3h", "6h", "9h", "10h", "island", "history"];
+#[cfg(not(windows))]
 pub const SLOTS: [&str; 6] = ["12h", "2h", "3h", "6h", "9h", "10h"];
 pub const KINDS: [&str; 4] = ["keys", "url", "open", "run"];
 
@@ -736,7 +743,10 @@ mod tests {
     #[test]
     fn slot_kind_cycle() {
         assert_eq!(next_of(&SLOTS, "6h"), "9h");
-        assert_eq!(next_of(&SLOTS, "10h"), "12h");
+        assert_eq!(
+            next_of(&SLOTS, "10h"),
+            if cfg!(windows) { "island" } else { "12h" }
+        );
         assert_eq!(next_of(&KINDS, "run"), "keys");
         assert_eq!(next_of(&KINDS, "??"), "keys");
         assert!(SLOTS.iter().all(|s| slot_of(s).is_some()));
