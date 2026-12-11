@@ -114,7 +114,11 @@ Nếu đang chạy [Dynamic-Island-Windows](https://github.com/thanhlampro1012/D
   - tab *Chung*: MSSV / Họ tên, mẫu tên, ngôn ngữ VI/EN, phím kích hoạt, khởi động cùng Windows, tự động cập nhật;
   - tab *Profiles*: profile và hành động riêng.
 - Lần đầu chạy, PieWheel hiện hướng dẫn ngắn và mở Studio.
-- **Tự cập nhật:** tối đa 1 lần/ngày PieWheel đọc release mới nhất trên GitHub (không gửi thông tin cá nhân).
+- **Ghi chú nhanh & mic** (thay phần Dynamic Island trên Windows): chip *Ghi chú* mở hộp nhập, lưu kèm giờ vào `ghi_chu.md`; chip *Mic* tắt mic hoặc bật lại đúng mức cũ.
+
+**Ẩn icon thanh menu (RAM khi nghỉ ~1,6 MB):** sau 20 giây không dùng, PieWheel giao phím nóng cho helper nhỏ `piewheel-hotkey` (không dùng AppKit) rồi tắt giao diện. Bấm phím là vòng tròn hiện lại (lần đầu chậm hơn khoảng 0,2 giây). Muốn mở Cài đặt thì mở lại PieWheel từ Spotlight hoặc Applications.
+
+**Tự cập nhật:** tối đa 1 lần/ngày PieWheel đọc release mới nhất trên GitHub (không gửi thông tin cá nhân).
   - Bản đã cài: tự tải file `.exe`, so **kích thước + SHA-256** với mã GitHub công bố, thay file khi bạn không dùng vòng tròn / Studio rồi tự khởi động lại. Sai ở bước nào thì giữ nguyên bản cũ.
   - Bản portable: chỉ báo có bản mới.
   - Menu khay → *Kiểm tra bản mới…* để kiểm tra ngay (hỏi trước khi cập nhật); tắt trong Studio → *Tự động cập nhật*.
@@ -138,10 +142,10 @@ Bản macOS dùng chung lõi logic với bản Windows (chọn cánh, vòng ph�
 | **2h** | **SnapLens**: kéo chọn vùng → đọc QR, nếu không có QR thì OCR (Vision, tiếng Việt + Anh) → copy chữ | Chụp ảnh vào clipboard · Lịch sử 10 kết quả |
 | **3h / 9h** | Chia nửa phải / trái (hất lặp lại → 1/4 → màn hình kề) | 1/3 · 2/3 · Giữa · Phóng to/Thu nhỏ |
 | **10h** | Text Tools cho chữ đang chọn: Dán thuần · HOA/thường · Bỏ dấu · Format JSON | Chọn thẳng từng chế độ |
-| **6h** | Theo app: **Finder** → **Nộp bài** (file đang chọn) · **Trình duyệt** → Copy link tab · **VS Code** → Format · App khác → Mission Control | Copy path · Terminal · Nhật ký nộp · Link Markdown · Command Palette |
+| **6h** | Theo app: **Finder** → **Nộp bài** (file đang chọn) · **Trình duyệt** → Copy link tab · **VS Code** → Format · App khác → Mission Control | Copy path · Terminal · Nhật ký nộp · Link Markdown · Command Palette · **Ghi chú nhanh** · **Tắt/bật mic** |
 
 **Cửa sổ Cài đặt** (menu → *Cài đặt…*, tự mở lần đầu chạy):
-- **Chung:** ngôn ngữ, phím kích hoạt, màu nhấn, khởi động cùng máy, tự cập nhật.
+- **Chung:** ngôn ngữ, phím kích hoạt, màu nhấn, khởi động cùng máy, tự cập nhật, ẩn icon thanh menu.
 - **Nộp bài:** MSSV, họ tên, mẫu tên file (nút *Xem* để xem trước), chế độ nộp, giới hạn MB.
 - **Profiles:** thêm / xoá profile, app áp dụng, tối đa 10 hành động (cánh, loại, giá trị, ★ ghim).
 
@@ -157,8 +161,10 @@ Dữ liệu được lưu tại `~/Library/Application Support/PieWheel/`.
 
 **Hạn chế so với Windows:**
 - macOS không cho ghim hay làm mờ cửa sổ của app khác, nên cánh 12h đổi thành Phóng to.
-- Dynamic Island là app riêng chỉ có trên Windows; bản Mac dùng màu nhấn chọn trong Cài đặt.
-- RAM khi ẩn khoảng 9–10 MB (đo bằng *Physical footprint*). Đây là mức tối thiểu của mọi app AppKit: app rỗng chỉ có icon thanh menu cũng đã 9,7 MB. Phần PieWheel thêm vào chỉ khoảng 50 KB, CI kiểm tra mỗi lần build.
+- Dynamic Island là app riêng chỉ có trên Windows. Bản Mac tự làm *Ghi chú nhanh* và *Tắt/bật mic*, còn màu nhấn chọn trong Cài đặt.
+- RAM khi nghỉ (đo bằng *Physical footprint*, CI đo mỗi lần build):
+  - **Ẩn icon:** khoảng **1,6 MB**.
+  - **Có icon thanh menu:** khoảng 9,8 MB. Riêng icon đã tốn khoảng 3 MB, và một app AppKit rỗng có icon cũng đã 9,7 MB.
 
 ## Build từ source
 
@@ -183,7 +189,7 @@ macOS (cần Xcode Command Line Tools):
 
 ```bash
 cargo test && cargo clippy --all-targets -- -D warnings
-bash scripts/macos_bundle.sh 2.6.0 dist        # → dist/PieWheel.app + zip (universal, ký ad-hoc)
+bash scripts/macos_bundle.sh 2.7.0 dist        # → dist/PieWheel.app + zip (universal, ký ad-hoc)
 dist/PieWheel.app/Contents/MacOS/piewheel --self-test --shot=/tmp/wheel.png
 open -W -n dist/PieWheel.app --args --data=/tmp/pw --e2e=/tmp/pw/e2e   # E2E: OCR, nộp bài, Cài đặt, snap TextEdit, Text Tools
 ```
