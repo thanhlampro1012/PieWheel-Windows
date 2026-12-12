@@ -253,6 +253,10 @@ pub fn sync_theme() -> bool {
     };
     let mut changed = false;
     if let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) {
+        REDUCE_MOTION.store(
+            value["reduceMotion"].as_bool().unwrap_or(false),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         changed |= crate::theme::set_glass(
             value
                 .get("glassPreset")
@@ -268,6 +272,12 @@ pub fn sync_theme() -> bool {
         changed |= crate::theme::set_ui_font(font);
     }
     changed
+}
+
+static REDUCE_MOTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn reduce_motion() -> bool {
+    REDUCE_MOTION.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 #[cfg(test)]

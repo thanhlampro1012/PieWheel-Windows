@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.9.2 (2026-12-12)
+
+- Vòng PieWheel tôn trọng thiết lập giảm chuyển động của Island và Windows.
+
 ## v2.9.1 (2026-12-12)
 
 - Windows cải thiện nhận diện Dynamic Island và hướng dẫn mở tính năng tìm tài liệu từ menu khay.

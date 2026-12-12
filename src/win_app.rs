@@ -319,6 +319,7 @@ impl App {
             tray::refresh_icon(self.hwnd);
             self.renderer = None;
         }
+        self.reduced_motion |= island::reduce_motion();
         let exe = self.target.and_then(context::exe_name);
         self.profile = profiles::pick(&self.cfg.profiles, self.cfg.active_profile, exe.as_deref());
         let vi = self.cfg.is_vi();
