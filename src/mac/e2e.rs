@@ -277,8 +277,12 @@ fn run(dir: &Path) -> i32 {
                 ] {
                     match app::window_action(act, t.pid, true) {
                         Some(want) => {
-                            std::thread::sleep(Duration::from_millis(400));
-                            let got = sys::window_frame(t.pid).unwrap_or_default();
+                            // Chờ tới 2 s cho app resize xong (runner chậm có lúc > 400 ms).
+                            let got = wait_for(2000, || {
+                                sys::window_frame(t.pid).filter(|g| near(g, &want, 12))
+                            })
+                            .or_else(|| sys::window_frame(t.pid))
+                            .unwrap_or_default();
                             r.check(
                                 name,
                                 near(&got, &want, 12),
