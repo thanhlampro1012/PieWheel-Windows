@@ -1,6 +1,6 @@
 ﻿[package]
 name = "piewheel"
-version = "2.8.0"
+version = "2.9.0"
 description = "PieWheel â€” Radial menu kÃ­nh má» native Rust cho Windows 10/11 (Giá»¯ â†’ Háº¥t â†’ Tháº£)"
 license = "GPL-3.0-only"
 repository = "https://github.com/thanhlampro1012/PieWheel-Windows"
