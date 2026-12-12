@@ -380,11 +380,10 @@ fn click(b: Btn) {
     };
     match b {
         Btn::Search => {
-            let q: String = text.chars().take(160).collect();
             let h = crate::actions::main_hwnd();
             if !crate::island::command(
                 HWND(h as *mut _),
-                crate::island::Command::DocumentSearch(&q),
+                crate::island::Command::DocumentSearch(&text),
             ) {
                 crate::actions::notify(
                     h,

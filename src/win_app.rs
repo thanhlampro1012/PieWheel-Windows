@@ -966,6 +966,13 @@ impl App {
             Slot::Smart => theme::smart_icon(self.kind),
             s => theme::slot_icon(s),
         });
+        if self.current == Some(Slot::Island) {
+            subs[Slot::Island.index()] = Some(if vi {
+                "Tìm tài liệu"
+            } else {
+                "Find documents"
+            });
+        }
         subs[Slot::SnapLens.index()] = Some("OCR · QR");
         subs[Slot::Smart.index()] = Some(self.smart_sub.as_str());
         subs[Slot::TextTools.index()] = Some(self.text_sub.as_str());
@@ -1246,6 +1253,51 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                     tray::CMD_CONFIG => tray::open_config(),
                     tray::CMD_STUDIO => studio::open(),
+                    tray::CMD_ABOUT => {
+                        let exe = std::env::current_exe().unwrap_or_default();
+                        let position = with_app(|a| {
+                            a.cfg
+                                .wheel_order
+                                .iter()
+                                .position(|&i| i == Slot::Island.index())
+                        })
+                        .flatten();
+                        let position = position.map(|i| (i + 1).to_string()).unwrap_or_default();
+                        let ready = island::prewarm(hwnd);
+                        let label = match (ready, vi) {
+                            (true, true) => "Island đã nhận yêu cầu tìm kiếm.",
+                            (true, false) => "Island supports document search.",
+                            (false, true) => "Mở Dynamic Island v1.8.0 trở lên để kết nối.",
+                            (false, false) => "Start Dynamic Island v1.8.0 or later to connect.",
+                        };
+                        let wheel = if vi {
+                            "Vị trí cánh Island (1–8)"
+                        } else {
+                            "Island sector (1–8)"
+                        };
+                        let msg = format!(
+                            "PieWheel {}\n{}\n{}: {}\n{}",
+                            env!("CARGO_PKG_VERSION"),
+                            exe.display(),
+                            wheel,
+                            position,
+                            label
+                        );
+                        if ready {
+                            install::info(&msg, false);
+                        } else {
+                            let question = if vi {
+                                "Mở trang tải Dynamic Island?"
+                            } else {
+                                "Open the Dynamic Island downloads page?"
+                            };
+                            if install::ask(&format!("{msg}\n\n{question}")) {
+                                unsafe {
+                                    windows::Win32::UI::Shell::ShellExecuteW(hwnd,w!("open"),w!("https://github.com/thanhlampro1012/Dynamic-Island-Windows/releases/latest"),None,None,windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL);
+                                }
+                            }
+                        }
+                    }
                     tray::CMD_TUTORIAL => {
                         with_app(|a| a.start_tutorial());
                     }

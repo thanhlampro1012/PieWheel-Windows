@@ -23,6 +23,7 @@ pub const CMD_SUBMITTED: usize = 1007;
 pub const CMD_UPDATE: usize = 1008;
 pub const CMD_APPLOG: usize = 1009;
 pub const CMD_INSTALL: usize = 1010;
+pub const CMD_ABOUT: usize = 1012;
 pub const CMD_TUTORIAL: usize = 1011;
 
 fn copy_wide(dst: &mut [u16], s: &str) {
@@ -322,6 +323,16 @@ pub fn show_menu(hwnd: HWND, vi: bool) -> usize {
             };
             let _ = AppendMenuW(menu, MF_STRING, CMD_INSTALL, inst);
         }
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_ABOUT,
+            if vi {
+                w!("Giới thiệu và kết nối Island")
+            } else {
+                w!("About and Island connection")
+            },
+        );
         let _ = AppendMenuW(menu, MF_STRING, CMD_APPLOG, applog);
         let quit = if vi { w!("Thoát") } else { w!("Quit") };
         let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, quit);

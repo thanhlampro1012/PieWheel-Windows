@@ -75,6 +75,12 @@ pub enum Command<'a> {
 }
 
 pub fn command_payload(c: Command) -> String {
+    if let Command::DocumentSearch(text) = c {
+        let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut chars = normalized.chars();
+        let query: String = chars.by_ref().take(160).collect();
+        return serde_json::json!({"v":1,"app":"PieWheel","kind":"document_search","body":query,"truncated":chars.next().is_some()}).to_string();
+    }
     serde_json::to_string(&Payload {
         v: 1,
         app: "PieWheel",
@@ -93,8 +99,8 @@ pub fn command_payload(c: Command) -> String {
     .unwrap_or_default()
 }
 
-pub fn prewarm(from: HWND) {
-    send_json(from, r#"{"v":1,"app":"PieWheel","kind":"prewarm"}"#);
+pub fn prewarm(from: HWND) -> bool {
+    send_json(from, r#"{"v":1,"app":"PieWheel","kind":"prewarm"}"#)
 }
 fn find_island() -> Option<HWND> {
     let h = unsafe { FindWindowW(w!("DynamicRustNativeIsland"), PCWSTR::null()) }.ok()?;
@@ -267,6 +273,15 @@ pub fn sync_theme() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounds_ocr_query_after_normalizing_whitespace() {
+        let text = format!("   a\n  {}", "đ".repeat(160));
+        let v: serde_json::Value =
+            serde_json::from_str(&command_payload(Command::DocumentSearch(&text))).unwrap();
+        assert_eq!(v["truncated"], true);
+        assert_eq!(v["body"], format!("a {}", "đ".repeat(158)));
+    }
 
     #[test]
     fn command_payload_kinds() {

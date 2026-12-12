@@ -117,6 +117,8 @@ Trên Windows, mở PieWheel rồi thả ở cánh **Island** (mặc định ở
 | ↑↓, Enter, Space, Esc | Chọn, mở, xem trích đoạn hoặc quay về cửa sổ trước. |
 | Ctrl+Enter, Ctrl+C, kéo tệp | Mở thư mục chứa, chép đường dẫn hoặc thả vào ứng dụng khác. |
 
+Menu khay **Giới thiệu và kết nối Island** hiển thị phiên bản PieWheel, đường dẫn file đang chạy, vị trí cánh Island trong bố cục hiện tại và kiểm tra Island có nhận yêu cầu tìm kiếm hay không.
+
 Trong **Studio → Bố cục**, kéo cánh sang vị trí mới rồi lưu. Phím 1–8 chọn vị trí theo chiều kim đồng hồ từ 12 giờ khi vòng đang mở. Cùng trang này có tùy chọn vẩy chuột phải từ 40 px.
 
 Mở Kensaku một lần, chọn thư mục cần tìm và chờ tạo chỉ mục. Dùng bản Dynamic Island hỗ trợ `document_search`. Đặt `kensaku-cli.exe` cạnh file chạy của Island hoặc trên `PATH`. Có thể đặt biến môi trường `KENSAKU_CLI` thành đường dẫn tuyệt đối tới CLI. Với Kensaku portable, đặt CLI cạnh `kensaku.exe` và trỏ `KENSAKU_CLI` tới đó để dùng cùng chỉ mục. [Kensaku và CLI](https://github.com/yjid/kensaku)
