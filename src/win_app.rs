@@ -175,6 +175,22 @@ struct App {
     tutorial: Option<usize>,
 }
 
+fn wheel_axis(point: i32, start: i32, end: i32, margin: i32) -> i32 {
+    if end - start <= 2 * margin {
+        start + (end - start) / 2
+    } else {
+        point.clamp(start + margin, end - margin)
+    }
+}
+
+#[test]
+fn wheel_centers_only_the_axis_that_cannot_fit() {
+    assert_eq!(wheel_axis(-399, -400, 0, 250), -200);
+    assert_eq!(wheel_axis(-1079, -1080, 0, 250), -830);
+    assert_eq!(wheel_axis(1919, 0, 1920, 250), 1670);
+    assert_eq!(wheel_axis(0, 0, 500, 250), 250);
+}
+
 impl App {
     fn new(hwnd: HWND, cfg: AppConfig) -> Self {
         let hover_spring = Spring::new(0.0, 520.0, 30.0);
@@ -356,10 +372,8 @@ impl App {
         let (mut cx, mut cy) = (x, y);
         if unsafe { GetMonitorInfoW(mon, &mut mi) }.as_bool() {
             let m = mi.rcMonitor;
-            if m.right - m.left > 2 * margin && m.bottom - m.top > 2 * margin {
-                cx = cx.clamp(m.left + margin, m.right - margin);
-                cy = cy.clamp(m.top + margin, m.bottom - margin);
-            }
+            cx = wheel_axis(cx, m.left, m.right, margin);
+            cy = wheel_axis(cy, m.top, m.bottom, margin);
         }
         self.center = (cx, cy);
 

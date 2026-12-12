@@ -2,6 +2,9 @@
 
 ## v2.9.2 (2026-12-12)
 
+- Thử lại khi mở vòng chọn nếu lần trước chưa đọc được theme của Island.
+- Khi mở Studio, tự thu nhỏ để vừa vùng làm việc ở DPI cao. Căn vòng chọn theo từng trục trên màn hình hẹp.
+- Giữ nguyên file cấu hình khi đọc lỗi, vượt giới hạn 256 KiB hoặc không thay thế được file. Sau khi sửa file, tải lại cấu hình trước khi lưu.
 - Vòng PieWheel tôn trọng thiết lập giảm chuyển động của Island và Windows.
 
 ## v2.9.1 (2026-12-12)

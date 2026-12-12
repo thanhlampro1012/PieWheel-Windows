@@ -2763,6 +2763,15 @@ pub fn open_history() {
     open_at(Page::History);
 }
 
+fn studio_scale(dpi: u32, work: RECT) -> f32 {
+    let k = dpi.max(96) as f32 / 96.0;
+    if work.right <= work.left || work.bottom <= work.top {
+        return k;
+    }
+    k.min((work.right - work.left) as f32 / W)
+        .min((work.bottom - work.top) as f32 / H)
+}
+
 fn open_at(page: Page) {
     if let Some(h) = studio_hwnd() {
         unsafe {
@@ -2783,9 +2792,6 @@ fn open_at(page: Page) {
             dx = 96;
         }
     }
-    let k = dx.max(96) as f32 / 96.0;
-    let px = |v: f32| (v * k).round() as i32;
-    let (width, height) = (px(W), px(H));
     let mut mi = MONITORINFO {
         cbSize: std::mem::size_of::<MONITORINFO>() as u32,
         ..Default::default()
@@ -2795,6 +2801,9 @@ fn open_at(page: Page) {
     } else {
         gdi::rect(0, 0, 1920, 1080)
     };
+    let k = studio_scale(dx, work);
+    let px = |v: f32| (v * k).round() as i32;
+    let (width, height) = (px(W), px(H));
     let x = work.left + ((work.right - work.left - width) / 2).max(0);
     let y = work.top + ((work.bottom - work.top - height) / 2).max(0);
 
@@ -2983,6 +2992,23 @@ mod tests {
 
     fn center(r: RECT) -> (i32, i32) {
         ((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+    }
+
+    #[test]
+    fn studio_fits_small_high_dpi_work_areas() {
+        for (dpi, work) in [
+            (192, gdi::rect(-1366, 0, 0, 720)),
+            (144, gdi::rect(0, -900, 800, -40)),
+            (120, gdi::rect(0, 0, 1920, 1040)),
+        ] {
+            let k = studio_scale(dpi, work);
+            assert!((W * k).round() as i32 <= work.right - work.left);
+            assert!((H * k).round() as i32 <= work.bottom - work.top);
+            let l = layout(k);
+            let (x, y) = center(l.save);
+            assert_eq!(l.hit(Page::General, x, y, 0, 0, 0), Some(Item::Save));
+        }
+        assert_eq!(studio_scale(120, gdi::rect(0, 0, 1920, 1040)), 1.25);
     }
 
     #[test]
