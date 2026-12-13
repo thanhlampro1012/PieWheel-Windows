@@ -14,13 +14,18 @@ int main(void){ CFRunLoopGetCurrent(); pause(); return 0; }
 EOF
 cat > carbon.c <<'EOF'
 #include <Carbon/Carbon.h>
+#include <CoreFoundation/CoreFoundation.h>
+#include <unistd.h>
 static OSStatus h(EventHandlerCallRef c, EventRef e, void *u){ return noErr; }
 int main(void){
   EventTypeSpec s = {kEventClassKeyboard, kEventHotKeyPressed};
   InstallApplicationEventHandler(h, 1, &s, NULL, NULL);
   EventHotKeyRef r; EventHotKeyID id = {'PWhk', 1};
   RegisterEventHotKey(kVK_ANSI_Q, optionKey, id, GetApplicationEventTarget(), 0, &r);
-  RunApplicationEventLoop(); return 0;
+  // Trên macOS 64-bit, dùng vòng lặp Core Foundation như helper của PieWheel.
+  CFRunLoopRun();
+  pause(); // Giữ tiến trình cho vmmap nếu vòng lặp không có nguồn sự kiện.
+  return 0;
 }
 EOF
 cat > nsapp.m <<'EOF'
@@ -36,7 +41,7 @@ int main(void){ @autoreleasepool { NSApplication *a = [NSApplication sharedAppli
   i.button.title = @"PW"; } [NSApp run]; return 0; }
 EOF
 clang -O2 cf.c -framework CoreFoundation -o cf
-clang -O2 carbon.c -framework Carbon -o carbon
+clang -O2 carbon.c -framework Carbon -framework CoreFoundation -o carbon
 clang -O2 nsapp.m -framework AppKit -o nsapp
 clang -O2 status.m -framework AppKit -o status
 
