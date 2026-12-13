@@ -1,5 +1,5 @@
 // Nhúng icon PieWheel vào exe (Explorer, Start Menu, Settings > Apps, taskbar dùng icon này).
-// Không cần rc.exe / windres hay crate ngoài: tự ghi resource icon
+// Không cần rc.exe / windres hay crate ngoài: tự ghi resource icon và phiên bản
 // dạng COFF object có section `.rsrc` rồi đưa thẳng cho linker (link.exe và GNU ld đều nhận).
 
 include!("src/icon_art.rs");
@@ -9,6 +9,7 @@ const ACCENT: u32 = 0x539bf5;
 const SIZES: [u32; 9] = [16, 20, 24, 32, 40, 48, 64, 96, 128];
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
+const RT_VERSION: u16 = 16;
 const LANG_EN_US: u16 = 0x0409;
 
 /// Ảnh icon dạng DIB 32-bit: BITMAPINFOHEADER (cao ×2) + pixel BGRA hàng dưới trước + AND mask.
@@ -41,6 +42,65 @@ fn dib(size: u32) -> Vec<u8> {
         v.extend_from_slice(&row);
     }
     v
+}
+
+// Các khối VERSIONINFO bắt đầu ở biên 4 byte. Độ dài giá trị chuỗi tính theo
+// số đơn vị UTF-16 kể cả NUL, còn giá trị nhị phân tính theo byte.
+fn version_block(key: &str, text: bool, value: &[u8], children: &[Vec<u8>]) -> Vec<u8> {
+    let mut data = vec![0, 0];
+    let len = if text { value.len() / 2 } else { value.len() };
+    data.extend_from_slice(&(len as u16).to_le_bytes());
+    data.extend_from_slice(&u16::from(text).to_le_bytes());
+    data.extend(wide_bytes(key));
+    data.resize(data.len().next_multiple_of(4), 0);
+    data.extend_from_slice(value);
+    for child in children {
+        data.resize(data.len().next_multiple_of(4), 0);
+        data.extend_from_slice(child);
+    }
+    let size = u16::try_from(data.len()).expect("VERSIONINFO quá lớn");
+    data[..2].copy_from_slice(&size.to_le_bytes());
+    data
+}
+
+fn wide_bytes(s: &str) -> Vec<u8> {
+    s.encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
+fn version_info() -> Vec<u8> {
+    let version = env!("CARGO_PKG_VERSION");
+    let major = env!("CARGO_PKG_VERSION_MAJOR").parse::<u16>().unwrap();
+    let minor = env!("CARGO_PKG_VERSION_MINOR").parse::<u16>().unwrap();
+    let patch = env!("CARGO_PKG_VERSION_PATCH").parse::<u16>().unwrap();
+    let ms = (u32::from(major) << 16) | u32::from(minor);
+    let ls = u32::from(patch) << 16;
+    // VS_FIXEDFILEINFO: chữ ký, cấu trúc, hai cặp phiên bản, cờ, hệ điều hành,
+    // loại ứng dụng, loại con và thời gian tạo.
+    let fixed: Vec<u8> = [
+        0xfeef04bd, 0x10000, ms, ls, ms, ls, 0x3f, 0, 0x40004, 1, 0, 0, 0,
+    ]
+    .into_iter()
+    .flat_map(u32::to_le_bytes)
+    .collect();
+    let strings = [
+        ("FileVersion", version),
+        ("ProductVersion", version),
+        ("ProductName", "PieWheel"),
+        ("FileDescription", "PieWheel"),
+        ("OriginalFilename", "piewheel.exe"),
+        ("LegalCopyright", "GPL-3.0-only"),
+    ]
+    .map(|(key, value)| version_block(key, true, &wide_bytes(value), &[]));
+    // 0409 = en-US, 04B0 = Unicode (1200).
+    let table = version_block("040904B0", true, &[], &strings);
+    let info = version_block("StringFileInfo", true, &[], &[table]);
+    let lang = [LANG_EN_US.to_le_bytes(), 1200u16.to_le_bytes()].concat();
+    let translation = version_block("Translation", false, &lang, &[]);
+    let var = version_block("VarFileInfo", true, &[], &[translation]);
+    version_block("VS_VERSION_INFO", false, &fixed, &[info, var])
 }
 
 /// File COFF object chứa section `.rsrc` (cây thư mục resource Type → Name → Language).
@@ -157,6 +217,7 @@ fn main() {
     }
     // Nhóm icon id 1 = icon chính của exe (Explorer lấy nhóm đầu tiên).
     res.push((RT_GROUP_ICON, 1, group));
+    res.push((RT_VERSION, 1, version_info()));
 
     let path = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("piewheel_icon.obj");
     std::fs::write(&path, coff(res)).expect("ghi piewheel_icon.obj");

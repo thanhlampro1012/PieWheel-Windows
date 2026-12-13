@@ -149,6 +149,10 @@ pub fn export_profiles(owner: HWND, vi: bool) {
     }
 }
 
+pub fn confirm_import(list: &[crate::profiles::Profile], vi: bool) -> bool {
+    crate::profiles::import_warning(list, vi).is_none_or(|text| crate::install::ask(&text))
+}
+
 /// Nhập profile từ file `.json` (thay danh sách hiện tại). `true` = đã đổi cấu hình.
 pub fn import_profiles(owner: HWND, vi: bool) -> bool {
     let title = if vi {
@@ -160,6 +164,7 @@ pub fn import_profiles(owner: HWND, vi: bool) -> bool {
         return false;
     };
     match crate::profiles::import(&path) {
+        Ok(list) if !confirm_import(&list, vi) => false,
         Ok(list) => {
             let mut cfg = crate::config::load_config();
             let names = list

@@ -2462,6 +2462,12 @@ fn click(item: Item) {
             let title = tr(vi, "Nhập profiles", "Import profiles");
             if let Some(path) = crate::tray::file_dialog(owner, false, title) {
                 let r = profiles::import(&path);
+                // Hỏi trước khi mượn Studio vì hộp thoại có vòng xử lý thông điệp riêng.
+                if let Ok(list) = &r {
+                    if !crate::tray::confirm_import(list, vi) {
+                        return;
+                    }
+                }
                 with_studio(|s| {
                     match r {
                         Ok(list) => s.imported(list),
