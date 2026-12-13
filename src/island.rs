@@ -75,6 +75,12 @@ pub enum Command<'a> {
 }
 
 pub fn command_payload(c: Command) -> String {
+    if let Command::DocumentSearch(text) = c {
+        let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut chars = normalized.chars();
+        let query: String = chars.by_ref().take(160).collect();
+        return serde_json::json!({"v":1,"app":"PieWheel","kind":"document_search","body":query,"truncated":chars.next().is_some()}).to_string();
+    }
     serde_json::to_string(&Payload {
         v: 1,
         app: "PieWheel",
@@ -93,8 +99,8 @@ pub fn command_payload(c: Command) -> String {
     .unwrap_or_default()
 }
 
-pub fn prewarm(from: HWND) {
-    send_json(from, r#"{"v":1,"app":"PieWheel","kind":"prewarm"}"#);
+pub fn prewarm(from: HWND) -> bool {
+    send_json(from, r#"{"v":1,"app":"PieWheel","kind":"prewarm"}"#)
 }
 fn find_island() -> Option<HWND> {
     let h = unsafe { FindWindowW(w!("DynamicRustNativeIsland"), PCWSTR::null()) }.ok()?;
@@ -207,19 +213,17 @@ fn key<'a>(v: &'a serde_json::Value, camel: &str, snake: &str) -> Option<&'a ser
 }
 
 /// Lấy `accentColor` từ JSON cấu hình của Island.
-pub fn accent_from_config(json: &str) -> Option<u32> {
-    let v: serde_json::Value = serde_json::from_str(json).ok()?;
-    crate::theme::parse_hex(key(&v, "accentColor", "accent_color")?.as_str()?)
+fn accent_from_value(v: &serde_json::Value) -> Option<u32> {
+    crate::theme::parse_hex(key(v, "accentColor", "accent_color")?.as_str()?)
 }
 
 /// Lấy `fontFamily` / `fontScale` / `fontWeight` từ JSON cấu hình của Island.
-pub fn font_from_config(json: &str) -> Option<crate::theme::UiFont> {
-    let v: serde_json::Value = serde_json::from_str(json).ok()?;
-    let family = key(&v, "fontFamily", "font_family")?.as_str()?;
-    let scale = key(&v, "fontScale", "font_scale")
+fn font_from_value(v: &serde_json::Value) -> Option<crate::theme::UiFont> {
+    let family = key(v, "fontFamily", "font_family")?.as_str()?;
+    let scale = key(v, "fontScale", "font_scale")
         .and_then(|x| x.as_f64())
         .unwrap_or(1.0) as f32;
-    let weight = key(&v, "fontWeight", "font_weight")
+    let weight = key(v, "fontWeight", "font_weight")
         .and_then(|x| x.as_u64())
         .unwrap_or(500)
         .min(1000) as u16;
@@ -238,35 +242,91 @@ pub fn sync_theme() -> bool {
     let Ok(mut seen) = SEEN.lock() else {
         return false;
     };
-    if *seen == Some(mtime) {
-        return false;
-    }
-    *seen = Some(mtime);
-    let Ok(json) = std::fs::read_to_string(&path) else {
+    let Some(value) = read_theme(&mut seen, mtime, || std::fs::read_to_string(&path)) else {
         return false;
     };
-    let mut changed = false;
-    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) {
-        changed |= crate::theme::set_glass(
-            value
-                .get("glassPreset")
-                .or_else(|| value.get("glass_preset"))
-                .and_then(|s| s.as_str())
-                .unwrap_or_default(),
-        );
-    }
-    if let Some(rgb) = accent_from_config(&json) {
+    let reduce = key(&value, "reduceMotion", "reduce_motion")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    REDUCE_MOTION.store(reduce, std::sync::atomic::Ordering::Relaxed);
+    let mut changed = crate::theme::set_glass(
+        key(&value, "glassPreset", "glass_preset")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default(),
+    );
+    if let Some(rgb) = accent_from_value(&value) {
         changed |= crate::theme::set_accent(rgb);
     }
-    if let Some(font) = font_from_config(&json) {
+    if let Some(font) = font_from_value(&value) {
         changed |= crate::theme::set_ui_font(font);
     }
     changed
 }
 
+fn read_theme(
+    seen: &mut Option<std::time::SystemTime>,
+    mtime: std::time::SystemTime,
+    read: impl FnOnce() -> std::io::Result<String>,
+) -> Option<serde_json::Value> {
+    if *seen == Some(mtime) {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(&read().ok()?).ok()?;
+    if !value.is_object() {
+        return None;
+    }
+    // Retry on the next open if the file was locked or only partly written.
+    *seen = Some(mtime);
+    Some(value)
+}
+
+static REDUCE_MOTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn reduce_motion() -> bool {
+    REDUCE_MOTION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn accent_from_config(json: &str) -> Option<u32> {
+        accent_from_value(&serde_json::from_str(json).ok()?)
+    }
+
+    fn font_from_config(json: &str) -> Option<crate::theme::UiFont> {
+        font_from_value(&serde_json::from_str(json).ok()?)
+    }
+
+    #[test]
+    fn retries_locked_and_partial_theme_at_same_timestamp() {
+        let time = std::time::SystemTime::now();
+        let mut seen = None;
+        assert!(read_theme(&mut seen, time, || Err(
+            std::io::ErrorKind::PermissionDenied.into()
+        ))
+        .is_none());
+        for bad in ["{", "null", "[]"] {
+            assert!(read_theme(&mut seen, time, || Ok(bad.into())).is_none());
+            assert!(seen.is_none());
+        }
+        let theme = read_theme(&mut seen, time, || {
+            Ok(r##"{"accentColor":"#abcdef","fontFamily":"Inter"}"##.into())
+        })
+        .unwrap();
+        assert_eq!(accent_from_value(&theme), Some(0xabcdef));
+        assert_eq!(font_from_value(&theme).unwrap().family, "Inter");
+        assert!(read_theme(&mut seen, time, || panic!("unexpected reread")).is_none());
+    }
+
+    #[test]
+    fn bounds_ocr_query_after_normalizing_whitespace() {
+        let text = format!("   a\n  {}", "đ".repeat(160));
+        let v: serde_json::Value =
+            serde_json::from_str(&command_payload(Command::DocumentSearch(&text))).unwrap();
+        assert_eq!(v["truncated"], true);
+        assert_eq!(v["body"], format!("a {}", "đ".repeat(158)));
+    }
 
     #[test]
     fn command_payload_kinds() {

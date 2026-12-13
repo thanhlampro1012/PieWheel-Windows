@@ -23,6 +23,7 @@ pub const CMD_SUBMITTED: usize = 1007;
 pub const CMD_UPDATE: usize = 1008;
 pub const CMD_APPLOG: usize = 1009;
 pub const CMD_INSTALL: usize = 1010;
+pub const CMD_ABOUT: usize = 1012;
 pub const CMD_TUTORIAL: usize = 1011;
 
 fn copy_wide(dst: &mut [u16], s: &str) {
@@ -148,6 +149,10 @@ pub fn export_profiles(owner: HWND, vi: bool) {
     }
 }
 
+pub fn confirm_import(list: &[crate::profiles::Profile], vi: bool) -> bool {
+    crate::profiles::import_warning(list, vi).is_none_or(|text| crate::install::ask(&text))
+}
+
 /// Nhập profile từ file `.json` (thay danh sách hiện tại). `true` = đã đổi cấu hình.
 pub fn import_profiles(owner: HWND, vi: bool) -> bool {
     let title = if vi {
@@ -159,6 +164,7 @@ pub fn import_profiles(owner: HWND, vi: bool) -> bool {
         return false;
     };
     match crate::profiles::import(&path) {
+        Ok(list) if !confirm_import(&list, vi) => false,
         Ok(list) => {
             let mut cfg = crate::config::load_config();
             let names = list
@@ -322,6 +328,16 @@ pub fn show_menu(hwnd: HWND, vi: bool) -> usize {
             };
             let _ = AppendMenuW(menu, MF_STRING, CMD_INSTALL, inst);
         }
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_ABOUT,
+            if vi {
+                w!("Giới thiệu và kết nối Island")
+            } else {
+                w!("About and Island connection")
+            },
+        );
         let _ = AppendMenuW(menu, MF_STRING, CMD_APPLOG, applog);
         let quit = if vi { w!("Thoát") } else { w!("Quit") };
         let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, quit);

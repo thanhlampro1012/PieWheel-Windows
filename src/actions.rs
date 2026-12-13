@@ -78,7 +78,7 @@ pub(crate) fn selected_query(target: isize) -> Option<String> {
         }
         let text: IUIAutomationTextPattern = el.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
         let range = text.GetSelection().ok()?.GetElement(0).ok()?;
-        let value = range.GetText(160).ok()?.to_string();
+        let value = range.GetText(4096).ok()?.to_string();
         (GetForegroundWindow().0 as isize == target)
             .then(|| value.split_whitespace().collect::<Vec<_>>().join(" "))
     }

@@ -67,7 +67,7 @@ pub struct Release {
 impl Release {
     /// Đủ thông tin để tự cập nhật an toàn chưa.
     pub fn installable(&self) -> bool {
-        self.url.starts_with("https://") && self.sha256.is_some() && self.size > 0
+        crate::is_release_url(&self.url, REPO) && self.sha256.is_some() && self.size > 0
     }
 }
 
@@ -381,8 +381,33 @@ mod tests {
     const SAMPLE: &str = r#"{"tag_name":"v2.3.0","assets":[
         {"name":"notes.txt","browser_download_url":"https://x/notes.txt","size":3},
         {"name":"PieWheel-Windows-v2.3.0-x64.exe","size":733696,
-         "browser_download_url":"https://github.com/o/r/releases/download/v2.3.0/PieWheel-Windows-v2.3.0-x64.exe",
+         "browser_download_url":"https://github.com/thanhlampro1012/PieWheel-Windows/releases/download/v2.3.0/PieWheel-Windows-v2.3.0-x64.exe",
          "digest":"sha256:A868EBA146DA6E432EC40DCFBA496AFC4D2063527EFF45D001C1E0F5FF509012"}]}"#;
+
+    #[test]
+    fn only_install_from_this_repos_github_releases() {
+        let mut release = release_from_json(SAMPLE).unwrap();
+        assert!(release.installable());
+        for origin in [
+            "http://github.com",
+            "https://example.com",
+            "https://github.com.example.com",
+            "https://user@github.com",
+            "https://github.com@host.test",
+            "https://github.com:443",
+        ] {
+            release.url = format!("{origin}/{REPO}/releases/download/v1/app-x64.exe");
+            assert!(!release.installable(), "{origin}");
+        }
+        for path in [
+            "other/repo/releases/download/v1/app-x64.exe",
+            "thanhlampro1012/PieWheel-Windows/releases/downloads/v1/app-x64.exe",
+            "thanhlampro1012/PieWheel-Windows/releases/download/../app-x64.exe",
+        ] {
+            release.url = format!("https://github.com/{path}");
+            assert!(!release.installable(), "{path}");
+        }
+    }
 
     #[test]
     fn json_release() {

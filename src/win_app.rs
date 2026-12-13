@@ -175,6 +175,22 @@ struct App {
     tutorial: Option<usize>,
 }
 
+fn wheel_axis(point: i32, start: i32, end: i32, margin: i32) -> i32 {
+    if end - start <= 2 * margin {
+        start + (end - start) / 2
+    } else {
+        point.clamp(start + margin, end - margin)
+    }
+}
+
+#[test]
+fn wheel_centers_only_the_axis_that_cannot_fit() {
+    assert_eq!(wheel_axis(-399, -400, 0, 250), -200);
+    assert_eq!(wheel_axis(-1079, -1080, 0, 250), -830);
+    assert_eq!(wheel_axis(1919, 0, 1920, 250), 1670);
+    assert_eq!(wheel_axis(0, 0, 500, 250), 250);
+}
+
 impl App {
     fn new(hwnd: HWND, cfg: AppConfig) -> Self {
         let hover_spring = Spring::new(0.0, 520.0, 30.0);
@@ -319,6 +335,7 @@ impl App {
             tray::refresh_icon(self.hwnd);
             self.renderer = None;
         }
+        self.reduced_motion |= island::reduce_motion();
         let exe = self.target.and_then(context::exe_name);
         self.profile = profiles::pick(&self.cfg.profiles, self.cfg.active_profile, exe.as_deref());
         let vi = self.cfg.is_vi();
@@ -355,10 +372,8 @@ impl App {
         let (mut cx, mut cy) = (x, y);
         if unsafe { GetMonitorInfoW(mon, &mut mi) }.as_bool() {
             let m = mi.rcMonitor;
-            if m.right - m.left > 2 * margin && m.bottom - m.top > 2 * margin {
-                cx = cx.clamp(m.left + margin, m.right - margin);
-                cy = cy.clamp(m.top + margin, m.bottom - margin);
-            }
+            cx = wheel_axis(cx, m.left, m.right, margin);
+            cy = wheel_axis(cy, m.top, m.bottom, margin);
         }
         self.center = (cx, cy);
 
@@ -966,6 +981,13 @@ impl App {
             Slot::Smart => theme::smart_icon(self.kind),
             s => theme::slot_icon(s),
         });
+        if self.current == Some(Slot::Island) {
+            subs[Slot::Island.index()] = Some(if vi {
+                "Tìm tài liệu"
+            } else {
+                "Find documents"
+            });
+        }
         subs[Slot::SnapLens.index()] = Some("OCR · QR");
         subs[Slot::Smart.index()] = Some(self.smart_sub.as_str());
         subs[Slot::TextTools.index()] = Some(self.text_sub.as_str());
@@ -1246,6 +1268,51 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                     tray::CMD_CONFIG => tray::open_config(),
                     tray::CMD_STUDIO => studio::open(),
+                    tray::CMD_ABOUT => {
+                        let exe = std::env::current_exe().unwrap_or_default();
+                        let position = with_app(|a| {
+                            a.cfg
+                                .wheel_order
+                                .iter()
+                                .position(|&i| i == Slot::Island.index())
+                        })
+                        .flatten();
+                        let position = position.map(|i| (i + 1).to_string()).unwrap_or_default();
+                        let ready = island::prewarm(hwnd);
+                        let label = match (ready, vi) {
+                            (true, true) => "Island đã nhận yêu cầu tìm kiếm.",
+                            (true, false) => "Island supports document search.",
+                            (false, true) => "Mở Dynamic Island v1.8.0 trở lên để kết nối.",
+                            (false, false) => "Start Dynamic Island v1.8.0 or later to connect.",
+                        };
+                        let wheel = if vi {
+                            "Vị trí cánh Island (1–8)"
+                        } else {
+                            "Island sector (1–8)"
+                        };
+                        let msg = format!(
+                            "PieWheel {}\n{}\n{}: {}\n{}",
+                            env!("CARGO_PKG_VERSION"),
+                            exe.display(),
+                            wheel,
+                            position,
+                            label
+                        );
+                        if ready {
+                            install::info(&msg, false);
+                        } else {
+                            let question = if vi {
+                                "Mở trang tải Dynamic Island?"
+                            } else {
+                                "Open the Dynamic Island downloads page?"
+                            };
+                            if install::ask(&format!("{msg}\n\n{question}")) {
+                                unsafe {
+                                    windows::Win32::UI::Shell::ShellExecuteW(hwnd,w!("open"),w!("https://github.com/thanhlampro1012/Dynamic-Island-Windows/releases/latest"),None,None,windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL);
+                                }
+                            }
+                        }
+                    }
                     tray::CMD_TUTORIAL => {
                         with_app(|a| a.start_tutorial());
                     }

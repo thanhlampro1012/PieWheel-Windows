@@ -513,6 +513,55 @@ pub fn export(path: &Path, profiles: &[Profile]) -> Result<(), String> {
     std::fs::write(path, json).map_err(|e| e.to_string())
 }
 
+/// Các hành động có thể mở tệp, chạy lệnh hoặc kích hoạt giao thức riêng.
+pub fn risky_actions(profiles: &[Profile]) -> Vec<(String, String)> {
+    profiles
+        .iter()
+        .flat_map(|p| &p.actions)
+        .filter(|a| match a.kind.trim() {
+            "run" | "open" => true,
+            "url" => {
+                let url = a.value.trim().to_ascii_lowercase();
+                !url.starts_with("https://") && !url.starts_with("http://")
+            }
+            _ => false,
+        })
+        .map(|a| (a.label.clone(), a.value.clone()))
+        .collect()
+}
+
+pub fn import_warning(profiles: &[Profile], vi: bool) -> Option<String> {
+    let actions = risky_actions(profiles);
+    if actions.is_empty() {
+        return None;
+    }
+    let mut text = if vi {
+        "Các hành động sau có thể chạy chương trình, mở tệp hoặc liên kết ngoài web:"
+    } else {
+        "These actions can run programs, open files or launch non-web links:"
+    }
+    .to_string();
+    // Không để nhãn chứa ký tự xuống dòng hoặc NUL che phần cảnh báo.
+    let line = |s: &str| s.replace(char::is_control, " ");
+    for (label, value) in actions.iter().take(5) {
+        text.push_str(&format!("\n• {} — {}", line(label), line(value)));
+    }
+    if actions.len() > 5 {
+        let more = actions.len() - 5;
+        if vi {
+            text.push_str(&format!("\n… và {more} hành động khác"));
+        } else {
+            text.push_str(&format!("\n… and {more} more"));
+        }
+    }
+    text.push_str(if vi {
+        "\n\nBạn có tin nguồn này và muốn nhập profile không?"
+    } else {
+        "\n\nDo you trust the source and want to import these profiles?"
+    });
+    Some(text)
+}
+
 /// Nhập profile từ file (mảng profile, hoặc 1 profile đơn lẻ).
 pub fn import(path: &Path) -> Result<Vec<Profile>, String> {
     let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
@@ -536,6 +585,41 @@ pub fn import(path: &Path) -> Result<Vec<Profile>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn risky_actions_filter_profiles_and_limit_warning() {
+        let mut list = vec![Profile {
+            actions: vec![
+                act("Web", "2h", "url", " HTTPS://example.org"),
+                act("Web", "3h", "url", "http://example.org"),
+                act("Copy", "6h", "keys", "Ctrl+C"),
+            ],
+            ..Default::default()
+        }];
+        assert!(import_warning(&list, false).is_none());
+        list[0].actions.push(act("App", "2h", "run", "demo.exe"));
+        list.push(Profile {
+            actions: vec![
+                act("Doc", "3h", "open", "demo.pdf"),
+                act("Mail", "6h", "url", "mailto:test@example.org"),
+                act("File", "6h", "url", "file:///demo"),
+                act("Local\nlink", "6h", "url", "custom:demo"),
+                act("Hidden", "9h", "url", "httpsx://example.org"),
+            ],
+            ..Default::default()
+        });
+        let actions = risky_actions(&list);
+        assert_eq!(actions.len(), 6);
+        assert_eq!(actions[0], ("App".into(), "demo.exe".into()));
+        assert_eq!(actions[1], ("Doc".into(), "demo.pdf".into()));
+        for (vi, suffix) in [(true, "và 1 hành động khác"), (false, "and 1 more")] {
+            let warning = import_warning(&list, vi).unwrap();
+            assert_eq!(warning.matches("\n• ").count(), 5);
+            assert!(warning.contains("Local link — custom:demo"));
+            assert!(!warning.contains("Hidden"));
+            assert!(warning.contains(suffix));
+        }
+    }
 
     #[test]
     fn mac_defaults_are_valid() {

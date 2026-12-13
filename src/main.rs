@@ -30,6 +30,17 @@ mod theme;
 mod tutorial;
 mod zipstore;
 
+/// Chỉ kiểm tra URL ban đầu. GitHub có thể chuyển hướng tới CDN khi tải.
+fn is_release_url(url: &str, repo: &str) -> bool {
+    let prefix = format!("https://github.com/{repo}/releases/download/");
+    url.strip_prefix(&prefix).is_some_and(|tail| {
+        !tail.is_empty()
+            && !tail.contains('\\')
+            && !tail.chars().any(char::is_control)
+            && !tail.split('/').any(|part| matches!(part, "." | ".."))
+    })
+}
+
 // ---- Frontend Windows ----
 #[cfg(windows)]
 mod actions;

@@ -5,3 +5,5 @@
 /CLAUDE.md
 .claude/
 *.log
+/.serena/
+/piewheel_plan.md

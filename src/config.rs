@@ -11,6 +11,9 @@ use std::sync::OnceLock;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AppConfig {
+    // Never autosave fallback settings over a file we could not load.
+    #[serde(skip)]
+    pub(crate) load_failed: bool,
     /// Ngôn ngữ giao diện: "vi" | "en".
     pub language: String,
     /// Kích hoạt mặc định: giữ `CapsLock` (bấm nhanh vẫn bật/tắt chữ HOA).
@@ -66,6 +69,7 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            load_failed: false,
             language: "vi".to_string(),
             trigger_caps_lock: true,
             right_flick: false,
@@ -133,37 +137,109 @@ pub fn parse_config(json: &str) -> Option<AppConfig> {
     Some(cfg)
 }
 
-pub fn load_config() -> AppConfig {
-    let path = config_file_path();
-    if let Ok(meta) = fs::metadata(path) {
-        // Chặn file hỏng/quá lớn (tối đa 256 KB).
-        if meta.len() <= 262_144 {
-            if let Some(cfg) = fs::read_to_string(path).ok().and_then(|s| parse_config(&s)) {
-                return cfg;
-            }
-        }
+const MAX_CONFIG_BYTES: u64 = 262_144;
+
+fn read_config(path: &Path) -> Result<Option<AppConfig>, String> {
+    match fs::metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+        Ok(meta) if meta.len() > MAX_CONFIG_BYTES => return Err("Config too large".into()),
+        Ok(_) => {}
     }
-    let default = AppConfig::default();
-    let _ = save_config(&default);
-    default
+    let content = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    parse_config(&content)
+        .map(Some)
+        .ok_or_else(|| "Invalid config".into())
+}
+
+pub fn load_config() -> AppConfig {
+    load_from(config_file_path())
+}
+
+fn load_from(path: &Path) -> AppConfig {
+    match read_config(path) {
+        Ok(Some(cfg)) => cfg,
+        Ok(None) => {
+            let cfg = AppConfig::default();
+            let _ = save_to(path, &cfg);
+            cfg
+        }
+        Err(_) => AppConfig {
+            load_failed: true,
+            ..AppConfig::default()
+        },
+    }
 }
 
 pub fn save_config(cfg: &AppConfig) -> Result<(), String> {
-    let path = config_file_path();
+    save_to(config_file_path(), cfg)
+}
+
+fn save_to(path: &Path, cfg: &AppConfig) -> Result<(), String> {
+    if cfg.load_failed {
+        return Err("Reload config before saving".into());
+    }
+    // A reset or import may supply a fresh config while the original is unreadable.
+    read_config(path)?;
+    let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+    if json.len() as u64 > MAX_CONFIG_BYTES {
+        return Err("Config too large".into());
+    }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
     let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
     fs::write(&tmp, json).map_err(|e| e.to_string())?;
-    if fs::rename(&tmp, path).is_err() {
-        let _ = fs::remove_file(path);
-        fs::rename(&tmp, path).map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            e.to_string()
-        })?;
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+#[cfg(test)]
+mod persistence_tests {
+    use super::*;
+
+    #[test]
+    fn preserve_bad_config_even_on_autosave_and_recover_after_reload() {
+        let path = std::env::temp_dir().join(format!(
+            "wheel-config-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let fresh = load_from(&path);
+        assert!(!fresh.load_failed);
+        let good = fs::read(&path).unwrap();
+        for bad in [
+            b"{".to_vec(),
+            vec![0xff],
+            vec![b' '; MAX_CONFIG_BYTES as usize + 1],
+        ] {
+            fs::write(&path, &bad).unwrap();
+            let fallback = load_from(&path);
+            assert!(save_to(&path, &fallback).is_err());
+            assert!(save_to(&path, &fresh).is_err());
+            assert_eq!(fs::read(&path).unwrap(), bad);
+            fs::write(&path, &good).unwrap();
+            assert!(save_to(&path, &fallback).is_err());
+            save_to(&path, &load_from(&path)).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _lock = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&path)
+                .unwrap();
+            assert!(save_to(&path, &fresh).is_err());
+            assert_eq!(fs::read(&path).unwrap(), good);
+        }
+        fs::remove_file(path).unwrap();
     }
-    Ok(())
 }
 
 #[cfg(test)]
