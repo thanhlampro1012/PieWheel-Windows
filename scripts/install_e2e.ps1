@@ -5,7 +5,7 @@ param(
 )
 # E2E: cai dat -> go cai dat -> cai lai -> tu cap nhat tu GitHub Release.
 # Chay tren LOCALAPPDATA / APPDATA tam (file + shortcut khong dung ban that).
-# Registry HKCU (Uninstall\PieWheel, Run\PieWheel) la that -> sao luu Run truoc, tra lai khi xong.
+# Registry HKCU (Uninstall\PieWheel, Run\PieWheel) la that -> sao luu ca hai truoc khi cai, khoi phuc trong finally.
 # LUU Y: script dong PieWheel dang chay (WM_CLOSE). Exit 0 = dat, 1 = sai.
 $ErrorActionPreference = "Stop"
 Add-Type @"
@@ -17,7 +17,46 @@ public class W {
 "@
 $RunKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 $UnKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PieWheel"
-$runBackup = (Get-ItemProperty $RunKey -Name PieWheel -ErrorAction SilentlyContinue).PieWheel
+function Save-PieWheelRegistry {
+    $snapshot = @{ RunValue = $null; Uninstall = $null }
+    if (Test-Path -LiteralPath $RunKey) {
+        $run = Get-Item -LiteralPath $RunKey
+        if ($run.GetValueNames() -contains "PieWheel") {
+            $snapshot.RunValue = $run.GetValue("PieWheel", $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            $snapshot.RunKind = $run.GetValueKind("PieWheel")
+        }
+    }
+    if (Test-Path -LiteralPath $UnKey) {
+        $snapshot.Uninstall = Join-Path $env:TEMP ("PieWheel-uninstall-" + [guid]::NewGuid().ToString("N") + ".reg")
+        reg.exe export (Get-Item -LiteralPath $UnKey).Name $snapshot.Uninstall | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Khong sao luu duoc $UnKey" }
+        $snapshot.Hash = (Get-FileHash -LiteralPath $snapshot.Uninstall).Hash
+    }
+    return $snapshot
+}
+
+function Restore-PieWheelRegistry($snapshot) {
+    try {
+        if ($snapshot.Uninstall -and (Get-FileHash -LiteralPath $snapshot.Uninstall).Hash -ne $snapshot.Hash) {
+            throw "Ban sao Registry da thay doi: $($snapshot.Uninstall)"
+        }
+        if (Test-Path -LiteralPath $UnKey) {
+            Remove-Item -LiteralPath $UnKey -Recurse -Force
+        }
+        if ($snapshot.Uninstall) {
+            reg.exe import $snapshot.Uninstall | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Khoi phuc that bai. Ban sao: $($snapshot.Uninstall)" }
+            Remove-Item -LiteralPath $snapshot.Uninstall -Force
+        }
+    } finally {
+        if ($null -ne $snapshot.RunValue) {
+            if (-not (Test-Path -LiteralPath $RunKey)) { New-Item -Path $RunKey -Force | Out-Null }
+            New-ItemProperty -LiteralPath $RunKey -Name PieWheel -Value $snapshot.RunValue -PropertyType $snapshot.RunKind -Force | Out-Null
+        } elseif ((Test-Path -LiteralPath $RunKey) -and ((Get-Item -LiteralPath $RunKey).GetValueNames() -contains "PieWheel")) {
+            Remove-ItemProperty -LiteralPath $RunKey -Name PieWheel
+        }
+    }
+}
 
 $fails = @()
 function Check($ok, $what) { if (-not $ok) { $script:fails += $what; Write-Host "FAIL: $what" } else { Write-Host "ok: $what" } }
@@ -40,8 +79,8 @@ function WaitFor($cond, $sec) {
     return $false
 }
 
-CloseRunning
-if (Test-Path $Dir) { Remove-Item -Recurse -Force $Dir }
+# Moi lan dung thu muc rieng, khong xoa du lieu cua lan truoc.
+$Dir = Join-Path $Dir ([guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force "$Dir\local", "$Dir\roaming", "$Dir\dl" | Out-Null
 $env:LOCALAPPDATA = "$Dir\local"
 $env:APPDATA = "$Dir\roaming"
@@ -56,6 +95,8 @@ function Install {
     Check (WaitFor { (RunningFrom $inst) -and ((MainWnd) -ne [IntPtr]::Zero) } 20) "Ban da cai dang chay tu thu muc cai"
 }
 
+CloseRunning
+$registry = Save-PieWheelRegistry
 try {
     # 1) Cai dat
     Install
@@ -95,13 +136,11 @@ try {
     }
 }
 finally {
-    CloseRunning
-    Get-Process -Name piewheel -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$Dir*" } | Stop-Process -Force
-    Remove-Item $UnKey -Recurse -Force -ErrorAction SilentlyContinue
-    if ($null -ne $runBackup) {
-        Set-ItemProperty $RunKey -Name PieWheel -Value $runBackup
-    } else {
-        Remove-ItemProperty $RunKey -Name PieWheel -ErrorAction SilentlyContinue
+    try {
+        CloseRunning
+        Get-Process -Name piewheel -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$Dir*" } | Stop-Process -Force
+    } finally {
+        Restore-PieWheelRegistry $registry
     }
 }
 
