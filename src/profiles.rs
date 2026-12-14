@@ -248,7 +248,7 @@ pub fn mac_defaults() -> Vec<Profile> {
 
 /// Thứ tự cánh / loại khi bấm chip để đổi trong Studio.
 #[cfg(windows)]
-pub const SLOTS: [&str; 8] = ["12h", "2h", "3h", "6h", "9h", "10h", "island", "history"];
+pub const SLOTS: [&str; 8] = ["12h", "2h", "3h", "6h", "island", "history", "9h", "10h"];
 #[cfg(not(windows))]
 pub const SLOTS: [&str; 6] = ["12h", "2h", "3h", "6h", "9h", "10h"];
 pub const KINDS: [&str; 4] = ["keys", "url", "open", "run"];
@@ -315,30 +315,56 @@ fn blank(a: &CustomAction) -> bool {
 }
 
 /// Kiểm tra trước khi lưu. Lỗi → (chỉ số profile, thông báo). Bỏ qua hàng trống.
+#[cfg(any(not(windows), test))]
 pub fn validate(list: &[Profile], vi: bool) -> Result<(), (usize, String)> {
+    validate_fields(list, vi).map_err(|(profile, _, message)| (profile, message))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum InvalidField {
+    Name,
+    Label(usize),
+    Value(usize),
+    Slot(usize),
+    Kind(usize),
+}
+
+pub fn validate_fields(list: &[Profile], vi: bool) -> Result<(), (usize, InvalidField, String)> {
     let t = |v: &str, e: &str| if vi { v.to_string() } else { e.to_string() };
     for (i, p) in list.iter().enumerate() {
         let name = p.name.trim();
         if name.is_empty() {
-            return Err((i, t("Profile chưa có tên", "Profile needs a name")));
+            return Err((
+                i,
+                InvalidField::Name,
+                t("Profile chưa có tên", "Profile needs a name"),
+            ));
         }
         for (j, a) in p.actions.iter().enumerate().filter(|(_, a)| !blank(a)) {
             let row = j + 1;
             let err = if a.label.trim().is_empty() {
-                Some(t("thiếu tên nút", "missing label"))
+                Some((InvalidField::Label(j), t("thiếu tên nút", "missing label")))
             } else if a.value.trim().is_empty() {
-                Some(t("thiếu giá trị", "missing value"))
-            } else if slot_of(&a.slot).is_none() || !KINDS.contains(&a.kind.as_str()) {
-                Some(t("cánh/loại sai", "bad slot/kind"))
+                Some((InvalidField::Value(j), t("thiếu giá trị", "missing value")))
+            } else if slot_of(&a.slot).is_none() {
+                Some((
+                    InvalidField::Slot(j),
+                    t("cánh không hợp lệ", "invalid slot"),
+                ))
+            } else if !KINDS.contains(&a.kind.as_str()) {
+                Some((
+                    InvalidField::Kind(j),
+                    t("loại không hợp lệ", "invalid kind"),
+                ))
             } else if a.kind == "keys" && parse_keys(&a.value).is_none() {
-                Some(t("tổ hợp phím sai", "invalid keys"))
+                Some((InvalidField::Value(j), t("tổ hợp phím sai", "invalid keys")))
             } else {
                 None
             };
-            if let Some(e) = err {
+            if let Some((field, e)) = err {
                 // Profile lỗi được chọn sẵn trong Studio → chỉ cần số hàng (chân trang hẹp).
                 let r = if vi { "Hàng" } else { "Row" };
-                return Err((i, format!("{r} {row}: {e}")));
+                return Err((i, field, format!("{r} {row}: {e}")));
             }
         }
     }
@@ -826,11 +852,14 @@ mod tests {
 
     #[test]
     fn slot_kind_cycle() {
-        assert_eq!(next_of(&SLOTS, "6h"), "9h");
         assert_eq!(
-            next_of(&SLOTS, "10h"),
-            if cfg!(windows) { "island" } else { "12h" }
+            next_of(&SLOTS, "6h"),
+            if cfg!(windows) { "island" } else { "9h" }
         );
+        assert_eq!(next_of(&SLOTS, "10h"), "12h");
+        for (name, slot) in SLOTS.iter().zip(Slot::ALL) {
+            assert_eq!(slot_of(name), Some(slot));
+        }
         assert_eq!(next_of(&KINDS, "run"), "keys");
         assert_eq!(next_of(&KINDS, "??"), "keys");
         assert!(SLOTS.iter().all(|s| slot_of(s).is_some()));
@@ -845,11 +874,19 @@ mod tests {
         assert!(validate(&p, true).is_ok());
         assert_eq!(clean(&p)[0].actions.len(), 2);
         p[1].actions.push(act("X", "6h", "keys", "Hyper+K"));
+        assert_eq!(
+            validate_fields(&p, true).unwrap_err().1,
+            InvalidField::Value(2)
+        );
         let e = validate(&p, false).unwrap_err();
         assert_eq!(e.0, 1);
         assert_eq!(e.1, "Row 3: invalid keys");
         p[1].actions.pop();
         p[2].actions.push(act("", "6h", "url", "a.com"));
+        assert_eq!(
+            validate_fields(&p, false).unwrap_err().1,
+            InvalidField::Label(2)
+        );
         assert!(validate(&p, true).unwrap_err().1.contains("thiếu tên nút"));
         p[2].actions.pop();
         p[2].name = "  ".into();

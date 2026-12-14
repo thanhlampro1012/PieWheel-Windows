@@ -1,4 +1,4 @@
-//! Hình học vòng tròn PieWheel: 6 cánh đặt theo mặt đồng hồ + vùng tâm "Hủy".
+//! Hình học vòng tròn PieWheel: 8 cánh trên Windows, 6 trên macOS và vùng tâm "Hủy".
 //!
 //! Góc được tính theo chiều kim đồng hồ, 0° = hướng 12h (lên trên).
 //! Các cánh không chia đều: ranh giới mỗi cánh là trung điểm giữa 2 cánh kề nhau,
@@ -9,11 +9,11 @@ pub const DEAD_ZONE: f32 = 34.0;
 /// Bán kính trong của vành cánh (DIP).
 pub const INNER_R: f32 = 46.0;
 /// Bán kính ngoài của vành cánh (DIP).
-pub const OUTER_R: f32 = 132.0;
+pub const OUTER_R: f32 = if cfg!(windows) { 158.0 } else { 132.0 };
 /// Kích thước cửa sổ overlay (DIP), đủ chỗ cho vòng phụ + hiệu ứng scale lò xo.
-pub const WINDOW_DIP: f32 = 470.0;
+pub const WINDOW_DIP: f32 = if cfg!(windows) { 580.0 } else { 470.0 };
 /// Bán kính tâm các chip vòng phụ (DIP).
-pub const SUB_R: f32 = 182.0;
+pub const SUB_R: f32 = if cfg!(windows) { 228.0 } else { 182.0 };
 /// Bắt đầu vùng chọn chip (ra ngoài vành cánh một chút).
 pub const SUB_R_IN: f32 = OUTER_R + 10.0;
 /// Góc giữa 2 chip kề nhau (độ).

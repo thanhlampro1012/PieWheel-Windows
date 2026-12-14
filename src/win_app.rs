@@ -8,7 +8,7 @@ use crate::{
 };
 
 use config::AppConfig;
-use geometry::{Slot, SUB_R, WINDOW_DIP};
+use geometry::{Slot, WINDOW_DIP};
 use renderer::{Renderer, WheelView};
 use spring::Spring;
 use std::cell::RefCell;
@@ -367,11 +367,15 @@ impl App {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
-        // Chừa chỗ cho vòng phụ để chip không bị cắt ở mép màn hình.
-        let margin = ((SUB_R + 24.0) * self.k()) as i32;
         let (mut cx, mut cy) = (x, y);
         if unsafe { GetMonitorInfoW(mon, &mut mi) }.as_bool() {
             let m = mi.rcMonitor;
+            // Cả nhãn, chip và hit-test cùng dùng tỷ lệ đã thu nhỏ ở DPI cao.
+            let side = (m.right - m.left).min(m.bottom - m.top);
+            if side > 0 {
+                self.dpi = self.dpi.min(96.0 * side as f32 / WINDOW_DIP);
+            }
+            let margin = (self.phys_size() + 1) / 2;
             cx = wheel_axis(cx, m.left, m.right, margin);
             cy = wheel_axis(cy, m.top, m.bottom, margin);
         }
