@@ -20,6 +20,14 @@ pub fn colorref(c: Rgba) -> COLORREF {
 
 /// Font Segoe UI cao `px` pixel (âm = chiều cao ký tự). Nhớ `DeleteObject` khi xong.
 pub fn font(px: i32, bold: bool) -> HFONT {
+    make_font(px, bold, w!("Segoe UI"))
+}
+
+pub fn icon_font(px: i32) -> HFONT {
+    make_font(px, false, w!("Segoe MDL2 Assets"))
+}
+
+fn make_font(px: i32, bold: bool, family: windows::core::PCWSTR) -> HFONT {
     unsafe {
         CreateFontW(
             -px.max(6),
@@ -35,7 +43,7 @@ pub fn font(px: i32, bold: bool) -> HFONT {
             CLIP_DEFAULT_PRECIS.0 as u32,
             CLEARTYPE_QUALITY.0 as u32,
             FF_DONTCARE.0 as u32,
-            w!("Segoe UI"),
+            family,
         )
     }
 }

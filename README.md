@@ -67,7 +67,7 @@ Mỗi profile gắn được hành động riêng vào bất kỳ cánh nào, hi
 
 **Studio → tab Profiles:**
 - Thêm / xóa / sắp xếp (▲▼) / đặt profile mặc định (★), tối đa 30 profile; nhập tên app (`code.exe, chrome.exe`) để tự chọn profile.
-- 7 hàng hành động mỗi profile. Bấm **…** ở cuối hàng để mở **thư viện ~190 hành động** chia nhóm theo nhu cầu, có ô tìm kiếm (gõ không dấu được: `khoa may`, `wifi`, `ctrl+t`):
+- Mỗi profile có 7 hàng chỉnh sửa. Bấm **kính lúp** ở cuối hàng để mở **thư viện khoảng 190 hành động**. Cột trái cho biết profile, hàng đang sửa và số kết quả. Có thể tìm không dấu bằng `khoa may`, `wifi`, `ctrl+t`.
 
   | Nhóm | Ví dụ |
   | :--- | :--- |
@@ -81,7 +81,7 @@ Mỗi profile gắn được hành động riêng vào bất kỳ cánh nào, hi
   | File & thư mục | Thư mục mới, Copy đường dẫn, Downloads, AppData |
   | Web · Học tập · Ứng dụng | Gmail, ChatGPT, Claude, Classroom, Desmos, Word, Excel… |
 
-- Hoặc tự gõ: bấm chip *Cánh* / *Loại* để đổi; loại *Chạy* gõ lệnh kèm tham số trong 1 ô (đường dẫn có dấu cách đặt trong `"…"`). URL thiếu `https://` được tự thêm; lỗi (vd tổ hợp phím sai) hiện ở chân cửa sổ và không lưu.
+- Bấm *Cánh* để chuyển theo thứ tự 1–8 trên vòng chọn. Biểu tượng và màu đi theo chức năng khi đổi bố cục. Bấm *Loại* để đổi loại hành động. Với *Chạy*, gõ lệnh kèm tham số trong một ô (đường dẫn có dấu cách đặt trong `"…"`). URL thiếu `https://` được tự thêm. Nếu nhập sai, Studio báo lỗi ở chân cửa sổ và chuyển focus đến ô cần sửa.
 - *Nhập… / Xuất…* ở chân trang để sao lưu hoặc chia sẻ profile.
 - Khi nhập từ Studio hoặc menu khay, PieWheel hỏi xác nhận nếu có `run`, `open` hoặc `url` ngoài HTTP/HTTPS. Hộp thoại liệt kê tối đa 5 hành động. Chọn **No** để hủy. Chọn **Yes** trong Studio chỉ nạp bản nháp đến khi bấm **Lưu**. Nhập từ khay sẽ thay danh sách và lưu ngay.
 - Dùng được hoàn toàn bằng bàn phím: `Tab` / `Shift+Tab` di chuyển, `Space` / `Enter` bấm, `↑↓` chọn trong danh sách, `Ctrl+Tab` đổi tab, `Esc` thoát thư viện.
@@ -124,7 +124,9 @@ Trên Windows, mở PieWheel rồi thả ở cánh **Island** (mặc định ở
 
 Menu khay **Giới thiệu và kết nối Island** hiển thị phiên bản PieWheel, đường dẫn file đang chạy, vị trí cánh Island trong bố cục hiện tại và kiểm tra Island có nhận yêu cầu tìm kiếm hay không.
 
-Trong **Studio → Bố cục**, kéo cánh sang vị trí mới rồi lưu. Phím 1–8 chọn vị trí theo chiều kim đồng hồ từ 12 giờ khi vòng đang mở. Cùng trang này có tùy chọn vẩy chuột phải từ 40 px.
+Trong **Studio → Bố cục**, kéo thả hoặc bấm lần lượt hai cánh để đổi chỗ. Dùng bàn phím thì bấm `Tab` đến một cánh, nhấn `Space` để chọn, dùng mũi tên đến cánh thứ hai và nhấn `Enter`. `Esc` hủy lượt chọn đang dở. **Đặt lại thứ tự** khôi phục vị trí gốc của tám cánh và giữ nguyên tùy chọn vẩy chuột phải. Bấm **Lưu** để áp dụng.
+
+Khi vòng đang mở, phím 1–8 chọn vị trí theo chiều kim đồng hồ từ 12 giờ. Có thể bật thao tác vẩy chuột phải từ 40 px ở tab **Bố cục**.
 
 Mở Kensaku một lần, chọn thư mục cần tìm và chờ tạo chỉ mục. Dùng bản Dynamic Island hỗ trợ `document_search`. Đặt `kensaku-cli.exe` cạnh file chạy của Island hoặc trên `PATH`. Có thể đặt biến môi trường `KENSAKU_CLI` thành đường dẫn tuyệt đối tới CLI. Với Kensaku portable, đặt CLI cạnh `kensaku.exe` và trỏ `KENSAKU_CLI` tới đó để dùng cùng chỉ mục. [Kensaku và CLI](https://github.com/yjid/kensaku)
 

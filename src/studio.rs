@@ -10,6 +10,7 @@
 
 use crate::capture::Dib;
 use crate::config::{self, AppConfig};
+use crate::geometry::{self, Slot};
 use crate::presets::{self, CATS, PRESETS};
 use crate::profiles::{self, CustomAction, Profile};
 use crate::submit::SubmitMode;
@@ -30,18 +31,19 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VIRTUAL_KEY,
-    VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_NEXT, VK_PRIOR, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
-    VK_UP,
+    GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE,
+    TRACKMOUSEEVENT, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_NEXT, VK_PRIOR,
+    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, GetDlgCtrlID,
     GetWindowTextLengthW, GetWindowTextW, IsChild, IsDialogMessageW, LoadCursorW, RegisterClassExW,
     SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow, HMENU, HTCAPTION, HTCLIENT,
     ICON_BIG, ICON_SMALL, IDC_ARROW, MSG, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_SETFONT, WM_SETICON, WNDCLASSEXW,
-    WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+    WINDOW_STYLE, WM_CAPTURECHANGED, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT,
+    WM_SETFONT, WM_SETICON, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_POPUP,
+    WS_TABSTOP, WS_VISIBLE,
 };
 
 // Hằng số của EDIT control (nằm trong feature Win32_UI_Controls — khai báo tay cho gọn).
@@ -77,9 +79,13 @@ const HIST_ROWS: usize = 9;
 const _: () = assert!(ID_RLABEL + ROWS <= ID_RVALUE && ID_RVALUE + ROWS <= ID_SEARCH);
 
 /// Kích thước khung (DIP).
-const W: f32 = 640.0;
-const H: f32 = 506.0;
+const W: f32 = 720.0;
+const CONTENT_TOP: f32 = 110.0;
+const H: f32 = CONTENT_TOP + 444.0;
 const PAD: f32 = 24.0;
+const CANVAS: Rgba = Rgba::hex(0x191d24, 1.0);
+const BAR: Rgba = Rgba::hex(0x101319, 1.0);
+const TEXT: Rgba = Rgba::hex(0xf0f4f8, 1.0);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tog {
@@ -103,10 +109,13 @@ enum Page {
     History,
 }
 
+const TABS: [Page; 4] = [Page::General, Page::Profiles, Page::History, Page::Wheel];
+
 /// Mục bấm được (chuột hoặc bàn phím). Chỉ số danh sách là chỉ số tuyệt đối.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Item {
     Sector(usize),
+    WheelReset,
     Flick,
     Toggle(Tog),
     Mode(SubmitMode),
@@ -147,6 +156,16 @@ enum Item {
 enum Stop {
     Edit(HWND),
     It(Item),
+}
+
+fn slot_position(order: &[usize; 8], name: &str) -> Option<usize> {
+    let index = profiles::slot_of(name)?.index();
+    order.iter().position(|&i| i == index)
+}
+
+fn next_profile_slot(order: &[usize; 8], current: &str) -> &'static str {
+    let next = slot_position(order, current).map_or(0, |i| (i + 1) % order.len());
+    profiles::SLOTS[order[next]]
 }
 
 fn kind_label(kind: &str, vi: bool) -> &'static str {
@@ -302,7 +321,7 @@ struct Layout {
     cancel: RECT,
     save: RECT,
     status: RECT,
-    // Thanh tab (nằm trên hàng tiêu đề).
+    // Thanh tab dưới tiêu đề.
     tabs: [RECT; 4],
     sectors: [RECT; 8],
     flick: RECT,
@@ -339,9 +358,12 @@ struct Layout {
 
 fn layout(k: f32) -> Layout {
     let p = |v: f32| (v * k).round() as i32;
-    let r = |l: f32, t: f32, w: f32, h: f32| gdi::rect(p(l), p(t), p(l + w), p(t + h));
-    let col = (W - PAD * 3.0) / 2.0;
-    let (lx, rx) = (PAD, PAD * 2.0 + col);
+    let rect = |l: f32, t: f32, w: f32, h: f32| gdi::rect(p(l), p(t), p(l + w), p(t + h));
+    let body = CONTENT_TOP - 62.0;
+    let r = |l, t: f32, w, h| rect(l, t + body, w, h);
+    let tab_w = (W - PAD * 2.0) / TABS.len() as f32;
+    let col = W / 2.0 - PAD - 18.0;
+    let (lx, rx) = (PAD, W - PAD - col);
     let field = |i: usize| {
         let y = 88.0 + i as f32 * 62.0;
         (r(lx, y, col, 18.0), r(lx, y + 20.0, col, 34.0))
@@ -362,7 +384,7 @@ fn layout(k: f32) -> Layout {
         toggles.push((*t, r(rx, 316.0 + i as f32 * 36.0, col, 34.0)));
     }
     let seg_w = 168.0;
-    let footer = H - PAD - 34.0;
+    let footer = H - body - PAD - 34.0;
     // Tab Profiles: danh sách bên trái (rộng 156), chi tiết bên phải (x 196 → W - PAD).
     let (lw, dx) = (156.0, 196.0);
     let (fx, fw) = (dx + 80.0, W - PAD - dx - 80.0);
@@ -381,12 +403,12 @@ fn layout(k: f32) -> Layout {
     let (cx, cw) = (dx, 132.0);
     let (ix, iw) = (dx + cw + 8.0, W - PAD - dx - cw - 8.0);
     Layout {
-        title: r(PAD, 8.0, 250.0, 24.0),
-        close: r(W - 16.0 - 34.0, 14.0, 34.0, 34.0),
+        title: rect(PAD + 36.0, 10.0, 250.0, 32.0),
+        close: rect(W - 16.0 - 34.0, 9.0, 34.0, 34.0),
         sections: [
-            (r(lx, 62.0, col, 18.0), "NỘP BÀI", "SUBMIT"),
-            (r(rx, 62.0, col, 18.0), "KÍCH HOẠT", "TRIGGER"),
-            (r(rx, 240.0, col, 18.0), "CHUNG", "GENERAL"),
+            (r(lx, 62.0, col, 20.0), "Nộp bài", "Submission"),
+            (r(rx, 62.0, col, 20.0), "Mở vòng chọn", "Activation"),
+            (r(rx, 240.0, col, 20.0), "Hệ thống", "System"),
         ],
         field_labels: [fl0, fl1, fl2],
         fields: [f0, f1, f2],
@@ -404,7 +426,7 @@ fn layout(k: f32) -> Layout {
             r(rx + col - seg_w / 2.0, 266.0, seg_w / 2.0, 34.0),
         ],
         accent_label: r(lx, 382.0, col, 18.0),
-        accents: std::array::from_fn(|i| r(lx + i as f32 * 30.0, 402.0, 26.0, 26.0)),
+        accents: std::array::from_fn(|i| r(lx + i as f32 * (col - 26.0) / 8.0, 402.0, 26.0, 26.0)),
         separator: r(0.0, footer - 16.0, W, 1.0),
         open_json: r(PAD, footer, 150.0, 34.0),
         cancel: r(W - PAD - 96.0 * 2.0 - 10.0, footer, 96.0, 34.0),
@@ -415,13 +437,17 @@ fn layout(k: f32) -> Layout {
             W - PAD * 2.0 - 160.0 - 96.0 * 2.0 - 20.0,
             34.0,
         ),
-        tabs: std::array::from_fn(|i| r(PAD + i as f32 * 138.0, 34.0, 130.0, 28.0)),
+        tabs: std::array::from_fn(|i| rect(PAD + i as f32 * tab_w, 52.0, tab_w, 40.0)),
         sectors: std::array::from_fn(|i| {
-            let (x, y) =
-                crate::geometry::polar(320.0, 240.0, 122.0, crate::geometry::Slot::ALL[i].angle());
-            r(x - 50.0, y - 18.0, 100.0, 36.0)
+            let (x, y) = geometry::polar(0.0, 0.0, 1.0, Slot::ALL[i].angle());
+            r(
+                W / 2.0 + 216.0 * x - 71.0,
+                240.0 + 124.0 * y - 24.0,
+                142.0,
+                48.0,
+            )
         }),
-        flick: r(210.0, 398.0, 220.0, 30.0),
+        flick: r(W / 2.0 - 120.0, 398.0, 240.0, 30.0),
         prof_rows: std::array::from_fn(|i| r(PAD, 62.0 + i as f32 * 32.0, lw, 30.0)),
         prof_add: r(PAD, 322.0, half, 30.0),
         prof_del: r(PAD + lw / 2.0 + 2.0, 322.0, half, 30.0),
@@ -470,17 +496,8 @@ impl Layout {
         if c(&self.close) {
             return Some(Item::Close);
         }
-        if c(&self.tabs[0]) {
-            return Some(Item::Tab(Page::General));
-        }
-        if c(&self.tabs[1]) {
-            return Some(Item::Tab(Page::Profiles));
-        }
-        if c(&self.tabs[3]) {
-            return Some(Item::Tab(Page::Wheel));
-        }
-        if c(&self.tabs[2]) {
-            return Some(Item::Tab(Page::History));
+        if let Some(i) = at(&self.tabs) {
+            return Some(Item::Tab(TABS[i]));
         }
         if c(&self.save) {
             return Some(Item::Save);
@@ -490,7 +507,9 @@ impl Layout {
         }
         match page {
             Page::Wheel => {
-                if c(&self.flick) {
+                if c(&self.open_json) {
+                    Some(Item::WheelReset)
+                } else if c(&self.flick) {
                     Some(Item::Flick)
                 } else {
                     at(&self.sectors).map(Item::Sector)
@@ -573,6 +592,7 @@ struct Studio {
     font_small: HFONT,
     font_bold: HFONT,
     font_title: HFONT,
+    font_icon: HFONT,
     edit_brush: HBRUSH,
     edits: [HWND; 3],
     /// ID của ô nhập đang có focus (để vẽ viền accent).
@@ -581,7 +601,8 @@ struct Studio {
     kf: Option<Item>,
     hover: Option<Item>,
     tracking: bool,
-    wheel_drag: Option<usize>,
+    pressed: Option<Item>,
+    wheel_selected: Option<usize>,
     status: String,
     /// `true` = thông báo thành công (màu accent), `false` = lỗi (màu đỏ).
     status_ok: bool,
@@ -617,7 +638,13 @@ struct Studio {
 impl Drop for Studio {
     fn drop(&mut self) {
         unsafe {
-            for f in [self.font, self.font_small, self.font_bold, self.font_title] {
+            for f in [
+                self.font,
+                self.font_small,
+                self.font_bold,
+                self.font_title,
+                self.font_icon,
+            ] {
                 let _ = DeleteObject(f);
             }
             let _ = DeleteObject(self.edit_brush);
@@ -918,11 +945,29 @@ impl Studio {
         self.reveal_sel();
     }
 
+    fn dragging_sector(&self) -> Option<usize> {
+        match self.pressed {
+            Some(Item::Sector(i)) => Some(i),
+            _ => None,
+        }
+    }
+
+    fn cancel_sector(&mut self) {
+        self.wheel_selected = None;
+        if matches!(self.pressed.take(), Some(Item::Sector(_))) {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+        }
+    }
+
     fn show_page(&mut self, page: Page) {
-        self.wheel_drag = None;
+        self.cancel_sector();
         if self.page == page {
             return;
         }
+        self.status.clear();
+        self.hover = None;
         if self.page == Page::Profiles {
             self.read_profile();
         }
@@ -1032,6 +1077,7 @@ impl Studio {
             let _ = SetFocus(self.hwnd);
         }
         self.focused = None;
+        self.hint = "";
         self.kf = Some(it);
         if let Item::ProfSel(i) = it {
             self.list_top = scroll_into_view(self.list_top, i, LIST_ROWS);
@@ -1044,16 +1090,12 @@ impl Studio {
     /// Thứ tự Tab của trang hiện tại.
     fn stops(&self) -> Vec<Stop> {
         use Item::*;
-        let mut v = vec![
-            Stop::It(Tab(Page::General)),
-            Stop::It(Tab(Page::Profiles)),
-            Stop::It(Tab(Page::History)),
-            Stop::It(Tab(Page::Wheel)),
-        ];
+        let mut v = TABS.map(|page| Stop::It(Tab(page))).to_vec();
         match self.page {
             Page::Wheel => {
                 v.extend((0..8).map(|i| Stop::It(Sector(i))));
                 v.push(Stop::It(Flick));
+                v.push(Stop::It(WheelReset));
             }
             Page::History => {
                 if !self.hist.is_empty() {
@@ -1065,6 +1107,7 @@ impl Studio {
                 v.extend(self.edits.iter().map(|e| Stop::Edit(*e)));
                 v.push(Stop::It(Mode(SubmitMode::Rename)));
                 v.push(Stop::It(Mode(SubmitMode::Copy)));
+                v.extend((0..self.lay.accents.len()).map(|i| Stop::It(Accent(i))));
                 for t in [Tog::Caps, Tog::AltRight, Tog::AltQ, Tog::Fullscreen] {
                     v.push(Stop::It(Toggle(t)));
                 }
@@ -1107,14 +1150,13 @@ impl Studio {
         v
     }
 
-    /// Điểm dừng hiện tại (ô nhập đang focus, hoặc mục tự vẽ đang chọn).
-    fn current_stop(&self, stops: &[Stop]) -> Option<usize> {
-        let f = unsafe { GetFocus() };
+    /// Dùng cửa sổ nhận phím vì focus có thể đã đổi khi xử lý Tab.
+    fn current_stop(&self, from: HWND, stops: &[Stop]) -> Option<usize> {
         stops.iter().position(|s| match s {
-            Stop::Edit(h) => *h == f,
+            Stop::Edit(h) => *h == from,
             // Mục danh sách: chỉ số có thể đã đổi → so theo loại.
             Stop::It(it) => {
-                f == self.hwnd
+                from == self.hwnd
                     && self.kf.is_some_and(|k| {
                         k == *it
                             || matches!(
@@ -1130,11 +1172,18 @@ impl Studio {
     }
 
     fn key(&mut self, from: HWND, vk: VIRTUAL_KEY, shift: bool, ctrl: bool) -> KeyAct {
-        // Ctrl+Tab: đổi tab Chung → Profiles → Lịch sử (Ctrl+Shift+Tab: ngược lại).
+        if vk == VK_ESCAPE && (self.dragging_sector().is_some() || self.wheel_selected.is_some()) {
+            self.cancel_sector();
+            self.invalidate();
+            return KeyAct::Done;
+        }
+        if self.dragging_sector().is_some() {
+            return KeyAct::Done;
+        }
+        // Ctrl+Tab: đổi tab Chung → Profiles → Lịch sử → Bố cục (Ctrl+Shift+Tab: ngược lại).
         if vk == VK_TAB && ctrl {
-            let order = [Page::General, Page::Profiles, Page::History, Page::Wheel];
-            let cur = order.iter().position(|p| *p == self.page).unwrap_or(1);
-            let next = order[(cur + if shift { 3 } else { 1 }) % 4];
+            let cur = TABS.iter().position(|p| *p == self.page).unwrap_or(1);
+            let next = TABS[(cur + if shift { 3 } else { 1 }) % TABS.len()];
             self.show_page(next);
             self.invalidate();
             return KeyAct::Done;
@@ -1142,7 +1191,7 @@ impl Studio {
         if vk == VK_TAB {
             let stops = self.stops();
             let n = stops.len();
-            let next = match self.current_stop(&stops) {
+            let next = match self.current_stop(from, &stops) {
                 Some(i) if shift => (i + n - 1) % n,
                 Some(i) => (i + 1) % n,
                 None if shift => n - 1,
@@ -1188,6 +1237,18 @@ impl Studio {
         let Some(it) = self.kf else {
             return KeyAct::Pass;
         };
+        if let Item::Sector(i) = it {
+            let n = Slot::ALL.len();
+            let next = match vk {
+                VK_RIGHT | VK_DOWN => (i + 1) % n,
+                VK_LEFT | VK_UP => (i + n - 1) % n,
+                VK_SPACE | VK_RETURN => return KeyAct::Click(it),
+                _ => return KeyAct::Pass,
+            };
+            self.focus_item(Item::Sector(next));
+            self.invalidate();
+            return KeyAct::Done;
+        }
         let step: isize = match vk {
             VK_DOWN => 1,
             VK_UP => -1,
@@ -1301,8 +1362,8 @@ impl Studio {
                     dc,
                     r,
                     self.px(8.0),
-                    Some(theme::accent().mix(theme::BG, 0.35)),
-                    theme::accent(),
+                    Some(CANVAS.mix(theme::highlight(), 0.22)),
+                    theme::highlight(),
                     1,
                 );
             } else if hot[i] {
@@ -1326,9 +1387,8 @@ impl Studio {
 
     fn button(&self, dc: HDC, r: RECT, label: &str, primary: bool, hot: bool) {
         let (fill, border, fg) = if primary {
-            let base = theme::accent().mix(theme::BG, 0.25);
-            let fill = if hot { theme::accent() } else { base };
-            (fill, theme::accent(), Rgba::hex(0xffffff, 1.0))
+            let fill = theme::highlight().mix(TEXT, if hot { 0.28 } else { 0.0 });
+            (fill, fill, BAR)
         } else {
             let fill = if hot { theme::BORDER } else { theme::CARD };
             (fill, theme::BORDER, theme::FG)
@@ -1338,7 +1398,7 @@ impl Studio {
             dc,
             label,
             r,
-            self.font,
+            if primary { self.font_bold } else { self.font },
             fg,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         );
@@ -1363,7 +1423,7 @@ impl Studio {
     /// Link chữ ở chân trang (Mở config.json / Nhập / Xuất / Quay lại).
     fn link(&self, dc: HDC, r: RECT, label: &str, it: Item) {
         let fg = if self.hover == Some(it) {
-            theme::accent()
+            theme::highlight()
         } else {
             theme::FG_MUTED
         };
@@ -1388,7 +1448,7 @@ impl Studio {
             Item::Accent(i) => l.accents[i],
             Item::Save => l.save,
             Item::Cancel => l.cancel,
-            Item::OpenJson => l.open_json,
+            Item::OpenJson | Item::WheelReset => l.open_json,
             Item::Close => l.close,
             Item::Sector(i) => l.sectors[i],
             Item::Flick => l.flick,
@@ -1436,21 +1496,227 @@ impl Studio {
         );
     }
 
+    fn paint_tabs(&self, dc: HDC) {
+        let vi = self.vi();
+        let items = [
+            ("\u{E713}", tr(vi, "Chung", "General")),
+            ("\u{E77B}", "Profiles"),
+            (
+                theme::slot_icon(Slot::History),
+                tr(vi, "Lịch sử", "History"),
+            ),
+            ("\u{E9D2}", tr(vi, "Bố cục", "Wheel")),
+        ];
+        let flags = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
+        let selected = if self.page == Page::Library {
+            Page::Profiles
+        } else {
+            self.page
+        };
+        let accent = theme::highlight();
+        for ((page, r), (icon, label)) in TABS.into_iter().zip(self.lay.tabs).zip(items) {
+            let on = selected == page;
+            let hot = self.hover == Some(Item::Tab(page));
+            if on || hot {
+                let fill = if on { BAR.mix(accent, 0.16) } else { theme::BG };
+                gdi::fill(dc, r, fill);
+            }
+            if on {
+                gdi::fill(
+                    dc,
+                    gdi::rect(r.left, r.bottom - self.px(3.0), r.right, r.bottom),
+                    accent,
+                );
+            }
+            let measure = gdi::measure(dc, label, r, self.font_bold, flags);
+            let x = (r.left + r.right - (measure.right - measure.left) - self.px(26.0)) / 2;
+            let glyph = gdi::rect(x, r.top, x + self.px(18.0), r.bottom);
+            let name = gdi::rect(x + self.px(26.0), r.top, r.right, r.bottom);
+            gdi::text(
+                dc,
+                icon,
+                glyph,
+                self.font_icon,
+                if on { accent } else { theme::FG_MUTED },
+                flags | DT_CENTER,
+            );
+            gdi::text(
+                dc,
+                label,
+                name,
+                self.font_bold,
+                if on || hot { TEXT } else { theme::FG_MUTED },
+                flags,
+            );
+        }
+    }
+
+    fn paint_wheel(&self, dc: HDC) {
+        let l = &self.lay;
+        let vi = self.vi();
+        let flags = DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
+        let heading = gdi::union(l.sections[0].0, l.sections[1].0);
+        let selected = self.dragging_sector().or(self.wheel_selected);
+        let title = if let Some(i) = selected {
+            let name = theme::slot_label(Slot::ALL[self.cfg.wheel_order[i]], vi);
+            format!(
+                "{} · {}",
+                name,
+                tr(vi, "Chọn cánh đổi chỗ", "Choose a sector to swap")
+            )
+        } else {
+            tr(
+                vi,
+                "Kéo thả hoặc chọn hai cánh để đổi chỗ",
+                "Drag or select two sectors to swap",
+            )
+            .into()
+        };
+        gdi::text(
+            dc,
+            &title,
+            heading,
+            self.font_bold,
+            if selected.is_some() {
+                theme::highlight()
+            } else {
+                TEXT
+            },
+            flags | DT_CENTER,
+        );
+        for (i, &index) in self.cfg.wheel_order.iter().enumerate() {
+            let slot = Slot::ALL[index];
+            let tone = theme::slot_color(slot);
+            let r = l.sectors[i];
+            let on = selected == Some(i);
+            let hot = self.hover == Some(Item::Sector(i));
+            let fill = CANVAS.mix(
+                tone,
+                if on {
+                    0.32
+                } else if hot {
+                    0.22
+                } else {
+                    0.1
+                },
+            );
+            let edge = if on || hot { tone } else { fill.mix(tone, 0.3) };
+            gdi::round_rect(
+                dc,
+                r,
+                self.px(14.0),
+                Some(fill),
+                edge,
+                if on { self.px(2.0) } else { 1 },
+            );
+            let number = gdi::rect(
+                r.left + self.px(6.0),
+                r.top,
+                r.left + self.px(24.0),
+                r.bottom,
+            );
+            let icon = gdi::rect(number.right, r.top, number.right + self.px(24.0), r.bottom);
+            let label = gdi::rect(
+                icon.right + self.px(4.0),
+                r.top,
+                r.right - self.px(4.0),
+                r.bottom,
+            );
+            gdi::text(
+                dc,
+                &(i + 1).to_string(),
+                number,
+                self.font_bold,
+                tone,
+                flags | DT_CENTER,
+            );
+            gdi::text(
+                dc,
+                theme::slot_icon(slot),
+                icon,
+                self.font_icon,
+                tone,
+                flags | DT_CENTER,
+            );
+            gdi::text(
+                dc,
+                theme::slot_label(slot, vi),
+                label,
+                self.font_small,
+                TEXT,
+                flags | DT_END_ELLIPSIS,
+            );
+        }
+        let center_y = (l.sectors[2].top + l.sectors[2].bottom) / 2;
+        let x = self.px(W / 2.0);
+        for (position, &slot_index) in self.cfg.wheel_order.iter().enumerate() {
+            let slot = Slot::ALL[position];
+            let (dx, dy) = geometry::polar(0.0, 0.0, 45.0, slot.angle());
+            let cx = x + self.px(dx);
+            let cy = center_y + self.px(dy);
+            let size = self.px(
+                if self.hover == Some(Item::Sector(position)) || selected == Some(position) {
+                    10.0
+                } else {
+                    6.0
+                },
+            );
+            let dot = gdi::rect(cx - size, cy - size, cx + size, cy + size);
+            let tone = theme::slot_color(Slot::ALL[slot_index]);
+            gdi::round_rect(dc, dot, size * 2, Some(tone), tone, 1);
+        }
+        let center = gdi::rect(
+            x - self.px(22.0),
+            center_y - self.px(22.0),
+            x + self.px(22.0),
+            center_y + self.px(22.0),
+        );
+        gdi::text(
+            dc,
+            theme::CANCEL_ICON,
+            center,
+            self.font_icon,
+            theme::FG_MUTED,
+            flags | DT_CENTER,
+        );
+        self.switch(
+            dc,
+            l.flick,
+            tr(vi, "Vẩy chuột phải", "Right-button flick"),
+            self.cfg.right_flick,
+            self.hover == Some(Item::Flick),
+        );
+    }
+
     fn paint(&self, dc: HDC, client: RECT) {
         let vi = self.vi();
         let l = &self.lay;
         let flags = DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS;
-        gdi::fill(dc, client, theme::BG);
+        gdi::fill(dc, client, CANVAS);
+        let header = gdi::rect(0, 0, client.right, l.tabs[0].bottom);
+        gdi::fill(dc, header, BAR);
+        gdi::fill(
+            dc,
+            gdi::rect(0, l.separator.top, client.right, client.bottom),
+            BAR,
+        );
 
         // Tiêu đề + phiên bản.
+        let mark = gdi::rect(
+            self.px(PAD),
+            l.title.top,
+            l.title.left - self.px(10.0),
+            l.title.bottom,
+        );
         gdi::text(
             dc,
-            "PieWheel Studio",
-            l.title,
-            self.font_title,
-            theme::FG,
-            flags,
+            "\u{E9D2}",
+            mark,
+            self.font_icon,
+            theme::highlight(),
+            flags | DT_CENTER,
         );
+        gdi::text(dc, "PieWheel Studio", l.title, self.font_title, TEXT, flags);
         let ver = format!("v{}", env!("CARGO_PKG_VERSION"));
         let mut vr = l.title;
         vr.right = l.close.left - self.px(8.0);
@@ -1486,63 +1752,26 @@ impl Studio {
             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         );
 
-        // Thanh tab.
-        let tab = match self.page {
-            Page::General => 0,
-            Page::Profiles | Page::Library => 1,
-            Page::History => 2,
-            Page::Wheel => 3,
+        self.paint_tabs(dc);
+        let divider = match self.page {
+            Page::General => Some(self.px(W / 2.0)),
+            Page::Profiles | Page::Library => Some((l.prof_rows[0].right + l.pname_label.left) / 2),
+            _ => None,
         };
-        self.segment(
-            dc,
-            &l.tabs,
-            [
-                tr(vi, "Chung", "General"),
-                "Profiles",
-                tr(vi, "Lịch sử", "History"),
-                tr(vi, "Bố cục", "Wheel"),
-            ],
-            tab,
-            [
-                self.hover == Some(Item::Tab(Page::General)),
-                self.hover == Some(Item::Tab(Page::Profiles)),
-                self.hover == Some(Item::Tab(Page::History)),
-                self.hover == Some(Item::Tab(Page::Wheel)),
-            ],
-        );
+        if let Some(x) = divider {
+            gdi::fill(
+                dc,
+                gdi::rect(
+                    x,
+                    l.sections[0].0.top,
+                    x + 1,
+                    l.separator.top - self.px(8.0),
+                ),
+                theme::BORDER,
+            );
+        }
         match self.page {
-            Page::Wheel => {
-                for (i, &slot) in self.cfg.wheel_order.iter().enumerate() {
-                    let slot = crate::geometry::Slot::ALL[slot];
-                    let label = format!("{}  {}", i + 1, theme::slot_label(slot, vi));
-                    self.button(
-                        dc,
-                        l.sectors[i],
-                        &label,
-                        self.wheel_drag == Some(i),
-                        self.hover == Some(Item::Sector(i)),
-                    );
-                }
-                self.button(
-                    dc,
-                    l.flick,
-                    tr(vi, "Vẩy chuột phải", "Right-button flick"),
-                    self.cfg.right_flick,
-                    self.hover == Some(Item::Flick),
-                );
-                gdi::text(
-                    dc,
-                    tr(
-                        vi,
-                        "Kéo một cánh sang vị trí mới",
-                        "Drag a sector onto its new position",
-                    ),
-                    l.sections[0].0,
-                    self.font,
-                    theme::FG,
-                    DT_LEFT | DT_SINGLELINE,
-                );
-            }
+            Page::Wheel => self.paint_wheel(dc),
             Page::History => self.paint_history(dc),
             Page::General => self.paint_general(dc),
             Page::Profiles => {
@@ -1550,7 +1779,6 @@ impl Studio {
                 self.paint_profiles(dc);
             }
             Page::Library => {
-                self.paint_profile_list(dc);
                 self.paint_library(dc);
             }
         }
@@ -1558,7 +1786,12 @@ impl Studio {
         // Chân trang.
         gdi::fill(dc, l.separator, theme::BORDER);
         match self.page {
-            Page::Wheel => {}
+            Page::Wheel => self.link(
+                dc,
+                l.open_json,
+                tr(vi, "Đặt lại thứ tự", "Reset order"),
+                Item::WheelReset,
+            ),
             Page::General => self.link(
                 dc,
                 l.open_json,
@@ -1582,12 +1815,15 @@ impl Studio {
                 Item::LibBack,
             ),
         }
-        let hover_hint = self.hover.or(self.kf).and_then(|it| item_hint(it, vi));
+        let hover_hint = self
+            .hover
+            .and_then(|it| item_hint(it, vi))
+            .or_else(|| self.kf.and_then(|it| item_hint(it, vi)));
         let (msg, fg) = if !self.status.is_empty() {
             let c = if self.status_ok {
-                theme::accent()
+                theme::highlight()
             } else {
-                theme::DANGER
+                theme::DANGER.mix(TEXT, 0.3)
             };
             (self.status.as_str(), c)
         } else {
@@ -1617,19 +1853,54 @@ impl Studio {
                     gdi::inflate(r, self.px(2.0)),
                     self.px(10.0),
                     None,
-                    theme::accent(),
+                    theme::highlight(),
                     self.px(2.0).max(2),
                 );
             }
         }
     }
 
+    fn switch(&self, dc: HDC, r: RECT, label: &str, on: bool, hot: bool) {
+        if hot {
+            gdi::round_rect(dc, r, self.px(10.0), Some(theme::CARD), theme::CARD, 1);
+        }
+        let (sw, sh, pad) = (self.px(38.0), self.px(20.0), self.px(3.0));
+        let sx = r.right - self.px(10.0) - sw;
+        let sy = r.top + (r.bottom - r.top - sh) / 2;
+        let text = gdi::rect(r.left + self.px(10.0), r.top, sx - self.px(8.0), r.bottom);
+        let flags = DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS;
+        gdi::text(dc, label, text, self.font, TEXT, flags);
+        let pill = gdi::rect(sx, sy, sx + sw, sy + sh);
+        let (fill, border, knob) = if on {
+            (theme::highlight(), theme::highlight(), BAR)
+        } else {
+            (theme::CARD, theme::FG_MUTED, theme::FG_MUTED)
+        };
+        gdi::round_rect(dc, pill, sh, Some(fill), border, 1);
+        let d = sh - 2 * pad;
+        let x = if on { sx + sw - pad - d } else { sx + pad };
+        let dot = gdi::rect(x, sy + pad, x + d, sy + pad + d);
+        gdi::round_rect(dc, dot, d, Some(knob), knob, 1);
+    }
+
     fn paint_general(&self, dc: HDC) {
         let vi = self.vi();
         let l = &self.lay;
         let flags = DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS;
-        for (r, v, e) in &l.sections {
-            gdi::text(dc, tr(vi, v, e), *r, self.font_bold, theme::FG_MUTED, flags);
+        for ((r, v, e), icon) in l.sections.iter().zip(["\u{E898}", "\u{E765}", "\u{E713}"]) {
+            let mut glyph = *r;
+            glyph.right = r.left + self.px(20.0);
+            let mut title = *r;
+            title.left += self.px(28.0);
+            gdi::text(
+                dc,
+                icon,
+                glyph,
+                self.font_icon,
+                theme::highlight(),
+                flags | DT_CENTER,
+            );
+            gdi::text(dc, tr(vi, v, e), title, self.font_bold, TEXT, flags);
         }
 
         // Ô nhập (EDIT con nằm bên trong, viền vẽ ở đây).
@@ -1662,7 +1933,7 @@ impl Studio {
             &self.preview_text(),
             l.preview,
             self.font,
-            theme::accent(),
+            theme::highlight(),
             flags,
         );
 
@@ -1692,43 +1963,7 @@ impl Studio {
         // Công tắc.
         for (t, r) in &l.toggles {
             let hot = self.hover == Some(Item::Toggle(*t));
-            if hot {
-                gdi::round_rect(dc, *r, self.px(8.0), Some(theme::CARD), theme::CARD, 1);
-            }
-            let mut tr_ = *r;
-            tr_.left += self.px(10.0);
-            gdi::text(
-                dc,
-                tog_label(*t, vi),
-                tr_,
-                self.font_small,
-                theme::FG,
-                flags,
-            );
-            let on = self.toggle_value(*t);
-            let (sw, sh) = (self.px(38.0), self.px(20.0));
-            let sx = r.right - self.px(10.0) - sw;
-            let sy = r.top + (r.bottom - r.top - sh) / 2;
-            let pill = gdi::rect(sx, sy, sx + sw, sy + sh);
-            let (fill, border) = if on {
-                (theme::accent(), theme::accent())
-            } else {
-                (theme::BG, theme::FG_MUTED)
-            };
-            gdi::round_rect(dc, pill, sh, Some(fill), border, 1);
-            let kn = sh - self.px(8.0);
-            let kx = if on {
-                sx + sw - self.px(4.0) - kn
-            } else {
-                sx + self.px(4.0)
-            };
-            let knob = gdi::rect(kx, sy + self.px(4.0), kx + kn, sy + self.px(4.0) + kn);
-            let kc = if on {
-                Rgba::hex(0xffffff, 1.0)
-            } else {
-                theme::FG_MUTED
-            };
-            gdi::round_rect(dc, knob, kn, Some(kc), kc, 1);
+            self.switch(dc, *r, tog_label(*t, vi), self.toggle_value(*t), hot);
         }
 
         gdi::text(
@@ -1811,12 +2046,20 @@ impl Studio {
 
     /// Ô nhập: khung bo góc (EDIT con nằm bên trong), viền accent khi có focus.
     fn field(&self, dc: HDC, r: RECT, id: usize) {
-        let border = if self.focused == Some(id) {
-            theme::accent()
+        let focused = self.focused == Some(id);
+        let border = if focused {
+            theme::highlight()
         } else {
             theme::BORDER
         };
-        gdi::round_rect(dc, r, self.px(8.0), Some(theme::CARD), border, 1);
+        gdi::round_rect(
+            dc,
+            r,
+            self.px(10.0),
+            Some(theme::CARD),
+            border,
+            if focused { self.px(2.0) } else { 1 },
+        );
     }
 
     /// Chip bấm để đổi giá trị (cánh / loại / chọn thư viện).
@@ -1836,12 +2079,7 @@ impl Studio {
     /// Nút ★ (hàng thay cánh chính): bật = nền accent, tắt = ☆ mờ.
     fn star(&self, dc: HDC, r: RECT, on: bool, hot: bool) {
         let (fill, border, fg, glyph) = if on {
-            (
-                theme::accent().mix(theme::BG, 0.35),
-                theme::accent(),
-                Rgba::hex(0xffffff, 1.0),
-                "★",
-            )
+            (theme::highlight(), theme::highlight(), BAR, "★")
         } else if hot {
             (theme::BORDER, theme::BORDER, theme::FG, "☆")
         } else {
@@ -1863,7 +2101,6 @@ impl Studio {
         let vi = self.vi();
         let l = &self.lay;
         let flags = DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS;
-        let editing = self.page == Page::Profiles;
         for (row, r) in l.prof_rows.iter().enumerate() {
             let i = self.list_top + row;
             let Some(p) = self.prof.get(i) else {
@@ -1874,11 +2111,11 @@ impl Studio {
                     dc,
                     *r,
                     self.px(8.0),
-                    Some(theme::accent().mix(theme::BG, 0.35)),
-                    theme::accent(),
+                    Some(CANVAS.mix(theme::highlight(), 0.18)),
+                    theme::highlight(),
                     1,
                 );
-            } else if editing && self.hover == Some(Item::ProfSel(i)) {
+            } else if self.hover == Some(Item::ProfSel(i)) {
                 gdi::round_rect(dc, *r, self.px(8.0), Some(theme::CARD), theme::CARD, 1);
             }
             let name = if p.name.trim().is_empty() {
@@ -1895,17 +2132,12 @@ impl Studio {
                     "★",
                     t,
                     self.font_small,
-                    theme::accent(),
+                    theme::highlight(),
                     flags | DT_RIGHT,
                 );
                 t.right -= self.px(18.0);
             }
-            let fg = if editing || i == self.sel {
-                theme::FG
-            } else {
-                theme::FG_MUTED
-            };
-            gdi::text(dc, name, t, self.font_small, fg, flags);
+            gdi::text(dc, name, t, self.font_small, theme::FG, flags);
         }
         self.scrollbar(
             dc,
@@ -1916,35 +2148,23 @@ impl Studio {
             self.list_top,
         );
         let n = self.prof.len();
-        let hot = |it: Item| editing && self.hover == Some(it);
+        let hot = |it: Item| self.hover == Some(it);
         self.button_ex(
             dc,
             l.prof_add,
             tr(vi, "+ Thêm", "+ Add"),
             hot(Item::ProfAdd),
-            editing && n < MAX_PROFILES,
+            n < MAX_PROFILES,
         );
         self.button_ex(
             dc,
             l.prof_del,
             tr(vi, "Xóa", "Delete"),
             hot(Item::ProfDel),
-            editing && n > 1,
+            n > 1,
         );
-        self.button_ex(
-            dc,
-            l.prof_up,
-            "▲",
-            hot(Item::ProfUp),
-            editing && self.sel > 0,
-        );
-        self.button_ex(
-            dc,
-            l.prof_down,
-            "▼",
-            hot(Item::ProfDown),
-            editing && self.sel + 1 < n,
-        );
+        self.button_ex(dc, l.prof_up, "▲", hot(Item::ProfUp), self.sel > 0);
+        self.button_ex(dc, l.prof_down, "▼", hot(Item::ProfDown), self.sel + 1 < n);
         let is_default = self.sel == self.active;
         self.button_ex(
             dc,
@@ -1955,7 +2175,7 @@ impl Studio {
                 tr(vi, "Đặt làm mặc định", "Set as default")
             },
             hot(Item::ProfDefault),
-            editing && !is_default,
+            !is_default,
         );
     }
 
@@ -2036,15 +2256,47 @@ impl Studio {
         for i in 0..ROWS {
             let a = &p.actions[i];
             self.field(dc, l.row_label[i], ID_RLABEL + i);
-            self.chip(
-                dc,
-                l.row_slot[i],
-                &profiles::slot_of(&a.slot)
-                    .and_then(|slot| self.cfg.wheel_order.iter().position(|&i| i == slot.index()))
-                    .map(|i| format!("{}", i + 1))
-                    .unwrap_or_else(|| a.slot.clone()),
-                self.hover == Some(Item::RowSlot(i)),
-            );
+            let r = l.row_slot[i];
+            let hot = self.hover == Some(Item::RowSlot(i));
+            if let Some(pos) = slot_position(&self.cfg.wheel_order, &a.slot) {
+                let slot = Slot::ALL[self.cfg.wheel_order[pos]];
+                let tone = theme::slot_color(slot);
+                let fill = CANVAS.mix(tone, if hot { 0.22 } else { 0.10 });
+                gdi::round_rect(
+                    dc,
+                    r,
+                    self.px(8.0),
+                    Some(fill),
+                    if hot { tone } else { fill.mix(tone, 0.35) },
+                    1,
+                );
+                let mid = (r.left + r.right) / 2;
+                gdi::text(
+                    dc,
+                    theme::slot_icon(slot),
+                    RECT {
+                        right: mid + self.px(5.0),
+                        ..r
+                    },
+                    self.font_icon,
+                    tone,
+                    flags | DT_CENTER,
+                );
+                gdi::text(
+                    dc,
+                    &(pos + 1).to_string(),
+                    RECT {
+                        left: mid,
+                        right: r.right - self.px(4.0),
+                        ..r
+                    },
+                    self.font_bold,
+                    TEXT,
+                    flags | DT_CENTER,
+                );
+            } else {
+                self.chip(dc, r, "?", hot);
+            }
             self.chip(
                 dc,
                 l.row_kind[i],
@@ -2058,7 +2310,16 @@ impl Studio {
                 a.main,
                 self.hover == Some(Item::RowMain(i)),
             );
-            self.chip(dc, l.row_pick[i], "…", self.hover == Some(Item::RowPick(i)));
+            let pick = l.row_pick[i];
+            self.chip(dc, pick, "", self.hover == Some(Item::RowPick(i)));
+            gdi::text(
+                dc,
+                "\u{E721}",
+                pick,
+                self.font_icon,
+                theme::highlight(),
+                flags | DT_CENTER,
+            );
         }
     }
 
@@ -2174,6 +2435,20 @@ impl Studio {
         let vi = self.vi();
         let l = &self.lay;
         let flags = DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS;
+        let profile = &self.prof[self.sel];
+        let action = &profile.actions[self.lib_row];
+        let row = format!("{} {}", tr(vi, "Hàng", "Row"), self.lib_row + 1);
+        let count = format!("{} {}", self.lib_items.len(), tr(vi, "kết quả", "results"));
+        for (index, text, font, color) in [
+            (0, tr(vi, "Thư viện", "Library"), self.font_bold, TEXT),
+            (1, count.as_str(), self.font_small, theme::highlight()),
+            (3, "Profile", self.font_small, theme::FG_MUTED),
+            (4, profile.name.as_str(), self.font_bold, TEXT),
+            (5, row.as_str(), self.font_small, theme::FG_MUTED),
+            (6, action.label.as_str(), self.font_bold, TEXT),
+        ] {
+            gdi::text(dc, text, l.prof_rows[index], font, color, flags);
+        }
         gdi::text(
             dc,
             tr(vi, "Tìm", "Find"),
@@ -2197,8 +2472,8 @@ impl Studio {
                     dc,
                     *r,
                     self.px(7.0),
-                    Some(theme::accent().mix(theme::BG, 0.35)),
-                    theme::accent(),
+                    Some(CANVAS.mix(theme::highlight(), 0.18)),
+                    theme::highlight(),
                     1,
                 );
             } else if self.hover == Some(Item::LibCat(j)) {
@@ -2234,8 +2509,8 @@ impl Studio {
                     dc,
                     *r,
                     self.px(7.0),
-                    Some(theme::accent().mix(theme::BG, 0.35)),
-                    theme::accent(),
+                    Some(CANVAS.mix(theme::highlight(), 0.18)),
+                    theme::highlight(),
                     1,
                 );
             } else if self.hover == Some(Item::LibEntry(i)) {
@@ -2287,7 +2562,11 @@ impl Studio {
         cur.island_hud = self.cfg.island_hud;
         cur.check_updates = self.cfg.check_updates;
         cur.accent_color = self.cfg.accent_color.clone();
+        cur.wheel_order = self.cfg.wheel_order;
+        cur.right_flick = self.cfg.right_flick;
         if !cur.trigger_caps_lock && !cur.trigger_alt_right_click && !cur.trigger_alt_q {
+            self.show_page(Page::General);
+            self.focus_item(Item::Toggle(Tog::Caps));
             self.status = tr(
                 self.vi(),
                 "Cần bật ít nhất 1 cách kích hoạt",
@@ -2300,9 +2579,19 @@ impl Studio {
         if self.page == Page::Profiles {
             self.read_profile();
         }
-        if let Err((i, e)) = profiles::validate(&self.prof, self.vi()) {
+        if let Err((i, field, e)) = profiles::validate_fields(&self.prof, self.vi()) {
+            use profiles::InvalidField;
             self.show_page(Page::Profiles);
             self.select_profile(i);
+            self.reveal_sel();
+            match field {
+                InvalidField::Name => self.focus_edit(self.pname),
+                InvalidField::Label(r) if r < ROWS => self.focus_edit(self.rlabel[r]),
+                InvalidField::Value(r) if r < ROWS => self.focus_edit(self.rvalue[r]),
+                InvalidField::Slot(r) if r < ROWS => self.focus_item(Item::RowSlot(r)),
+                InvalidField::Kind(r) if r < ROWS => self.focus_item(Item::RowKind(r)),
+                _ => self.focus_item(Item::ProfSel(i)),
+            }
             self.status = e;
             return false;
         }
@@ -2370,11 +2659,26 @@ fn click(item: Item) {
         s.status_ok = false;
         match item {
             Item::Sector(i) => {
-                if let Some(start) = s.wheel_drag.take() {
+                if let Some(start) = s.wheel_selected.take() {
                     s.cfg.wheel_order.swap(start, i);
+                    if start != i {
+                        s.status = format!(
+                            "{} {} ↔ {}",
+                            tr(s.vi(), "Đã đổi cánh", "Swapped sectors"),
+                            start + 1,
+                            i + 1
+                        );
+                        s.status_ok = true;
+                    }
                 } else {
-                    s.wheel_drag = Some(i);
+                    s.wheel_selected = Some(i);
                 }
+            }
+            Item::WheelReset => {
+                s.cancel_sector();
+                s.cfg.wheel_order = std::array::from_fn(|i| i);
+                s.status = tr(s.vi(), "Đã đặt lại thứ tự cánh", "Sector order reset").into();
+                s.status_ok = true;
             }
             Item::Flick => s.cfg.right_flick = !s.cfg.right_flick,
             Item::Toggle(t) => s.flip(t),
@@ -2396,9 +2700,15 @@ fn click(item: Item) {
             Item::ProfDown => s.move_profile(false),
             Item::ProfDefault => s.active = s.sel,
             Item::RowSlot(i) => {
+                let vi = s.vi();
                 if let Some(p) = s.prof.get_mut(s.sel) {
                     if let Some(a) = p.actions.get_mut(i) {
-                        a.slot = profiles::next_of(&profiles::SLOTS, &a.slot);
+                        a.slot = next_profile_slot(&s.cfg.wheel_order, &a.slot).into();
+                        if let Some(pos) = slot_position(&s.cfg.wheel_order, &a.slot) {
+                            let name = theme::slot_label(Slot::ALL[s.cfg.wheel_order[pos]], vi);
+                            s.status = format!("{} {} · {name}", tr(vi, "Cánh", "Sector"), pos + 1);
+                            s.status_ok = true;
+                        }
                     }
                     profiles::fix_main_after_slot_change(&mut p.actions, i);
                 }
@@ -2408,18 +2718,20 @@ fn click(item: Item) {
                 if let Some(p) = s.prof.get_mut(s.sel) {
                     profiles::toggle_main(&mut p.actions, i);
                     if let Some(a) = p.actions.get(i) {
+                        let number = slot_position(&s.cfg.wheel_order, &a.slot)
+                            .map_or_else(|| "?".into(), |pos| (pos + 1).to_string());
                         s.status = if a.main {
                             format!(
                                 "{} {} → {}",
                                 tr(vi, "Cánh", "Petal"),
-                                a.slot,
+                                number,
                                 tr(vi, "hành động hàng này", "this row's action")
                             )
                         } else {
                             format!(
                                 "{} {}: {}",
                                 tr(vi, "Cánh", "Petal"),
-                                a.slot,
+                                number,
                                 tr(vi, "dùng lại chức năng gốc", "back to built-in")
                             )
                         };
@@ -2552,12 +2864,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let mut wr = RECT::default();
                 let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut wr);
                 let (x, y) = (p.x - wr.left, p.y - wr.top);
-                let drag = with_studio(|s| {
-                    y < s.px(56.0)
-                        && !gdi::contains(&s.lay.close, x, y)
-                        && !s.lay.tabs.iter().any(|r| gdi::contains(r, x, y))
-                })
-                .unwrap_or(false);
+                let drag =
+                    with_studio(|s| y < s.lay.tabs[0].top && !gdi::contains(&s.lay.close, x, y))
+                        .unwrap_or(false);
                 if drag {
                     return LRESULT(HTCAPTION as isize);
                 }
@@ -2602,13 +2911,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             with_studio(|s| s.wheel(p.x, p.y, delta));
             return LRESULT(0);
         }
-        windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN => {
+        WM_CAPTURECHANGED => {
+            with_studio(|s| {
+                if matches!(s.pressed.take(), Some(Item::Sector(_))) {
+                    s.wheel_selected = None;
+                    s.invalidate();
+                }
+            });
+            return LRESULT(0);
+        }
+        WM_LBUTTONDOWN => {
             let (x, y) = lparam_xy(lparam);
             if with_studio(|s| {
-                if let Some(Item::Sector(i)) =
-                    s.lay.hit(s.page, x, y, s.list_top, s.lib_top, s.hist_top)
-                {
-                    s.wheel_drag = Some(i);
+                s.pressed = s.lay.hit(s.page, x, y, s.list_top, s.lib_top, s.hist_top);
+                if s.dragging_sector().is_some() {
+                    s.kf = None;
+                    s.status.clear();
                     s.invalidate();
                     true
                 } else {
@@ -2616,29 +2934,37 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
             }) == Some(true)
             {
-                windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(hwnd);
+                SetCapture(hwnd);
                 return LRESULT(0);
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         }
         WM_LBUTTONUP => {
             let (x, y) = lparam_xy(lparam);
-            let item = with_studio(|s| {
-                s.kf = None;
-                s.lay.hit(s.page, x, y, s.list_top, s.lib_top, s.hist_top)
-            })
-            .flatten();
-            if with_studio(|s| s.page == Page::Wheel && s.wheel_drag.is_some()) == Some(true) {
-                let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
-                if !matches!(item, Some(Item::Sector(_))) {
+            // Lấy nguồn trước khi ReleaseCapture gửi WM_CAPTURECHANGED.
+            let Some((Some(pressed), item)) = with_studio(|s| {
+                let item = s.lay.hit(s.page, x, y, s.list_top, s.lib_top, s.hist_top);
+                (s.pressed.take(), item)
+            }) else {
+                return LRESULT(0);
+            };
+            if let Item::Sector(start) = pressed {
+                let _ = ReleaseCapture();
+                let Some(Item::Sector(end)) = item else {
                     with_studio(|s| {
-                        s.wheel_drag = None;
+                        s.wheel_selected = None;
                         s.invalidate();
                     });
                     return LRESULT(0);
+                };
+                if start != end {
+                    with_studio(|s| s.wheel_selected = Some(start));
                 }
+            } else if item != Some(pressed) {
+                return LRESULT(0);
             }
             if let Some(item) = item {
+                with_studio(|s| s.kf = None);
                 click(item);
             }
             return LRESULT(0);
@@ -2660,6 +2986,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let profile = id == ID_PNAME || id == ID_PAPPS || row_label || row_value;
                     if general || profile || id == ID_SEARCH {
                         with_studio(|s| {
+                            if code == EN_CHANGE {
+                                s.status.clear();
+                            }
                             match code {
                                 EN_SETFOCUS => {
                                     s.focused = Some(id);
@@ -2680,6 +3009,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                         p.name = name;
                                     }
                                 }
+                                EN_CHANGE => (),
                                 _ => return,
                             }
                             s.invalidate();
@@ -2815,9 +3145,10 @@ fn open_at(page: Page) {
 
     let font = gdi::font(px(14.0), false);
     let font_small = gdi::font(px(13.0), false);
-    let font_bold = gdi::font(px(12.0), true);
-    let font_title = gdi::font(px(19.0), true);
-    let fonts = [font, font_small, font_bold, font_title];
+    let font_bold = gdi::font(px(14.0), true);
+    let font_title = gdi::font(px(20.0), true);
+    let font_icon = gdi::icon_font(px(16.0));
+    let fonts = [font, font_small, font_bold, font_title, font_icon];
     let free_fonts = || unsafe {
         for f in fonts {
             let _ = DeleteObject(f);
@@ -2941,13 +3272,15 @@ fn open_at(page: Page) {
                 font_small,
                 font_bold,
                 font_title,
+                font_icon,
                 edit_brush: CreateSolidBrush(gdi::colorref(theme::CARD)),
                 edits,
                 focused: None,
                 kf: None,
                 hover: None,
                 tracking: false,
-                wheel_drag: None,
+                pressed: None,
+                wheel_selected: None,
                 status: String::new(),
                 status_ok: false,
                 hint: "",
@@ -3099,17 +3432,14 @@ mod tests {
             assert!(l.row_main[0].right < l.row_pick[0].left);
             // Lịch sử nộp bài nằm trên chân trang.
             assert!(l.hist_rows[HIST_ROWS - 1].bottom < l.separator.top);
-            assert!(l.tabs[2].right < l.close.left - (60.0 * k) as i32);
             assert!(l.lib_cats[0].right < l.lib_items[0].left);
             assert!(l.prof_default.top > l.prof_up.bottom);
             // Link chân trang không đè vùng thông báo.
             assert!(l.export.right < l.status.left);
-            // Bốn tab nằm trong hàng riêng và không chồng nút đóng.
+            // Bốn tab nằm dưới nút đóng và trên nội dung.
             for (i, tab) in l.tabs.iter().enumerate() {
-                assert!(
-                    tab.left >= 0 && tab.right < l.close.left,
-                    "tab {i}: {tab:?}"
-                );
+                assert!(tab.left >= 0 && tab.right <= w && tab.top > l.close.bottom);
+                assert!(tab.bottom < l.prof_rows[0].top && tab.bottom < l.sections[0].0.top);
                 let (x, y) = center(*tab);
                 let page = match i {
                     0 => Page::General,
@@ -3156,6 +3486,47 @@ mod tests {
             assert_eq!(l.hit(h, x, y, 0, 0, 4), Some(Item::HistRow(5)));
             let (x, y) = center(l.open_json);
             assert_eq!(l.hit(h, x, y, 0, 0, 0), Some(Item::HistLog));
+        }
+    }
+
+    #[test]
+    fn profile_slots_follow_visible_order_and_wrap() {
+        let order = [2, 0, 5, 1, 4, 6, 7, 3];
+        for (i, &index) in order.iter().enumerate() {
+            let name = profiles::SLOTS[index];
+            assert_eq!(slot_position(&order, name), Some(i));
+            assert_eq!(
+                next_profile_slot(&order, name),
+                profiles::SLOTS[order[(i + 1) % 8]]
+            );
+        }
+        assert_eq!(next_profile_slot(&order, "12"), "history");
+        assert_eq!(next_profile_slot(&order, "unknown"), "3h");
+    }
+
+    #[test]
+    fn wheel_layout_has_separate_targets() {
+        for k in [0.8, 1.0, 1.25, 1.5, 2.0] {
+            let l = layout(k);
+            for (i, &r) in l.sectors.iter().enumerate() {
+                assert!(r.top > l.sections[0].0.bottom && r.bottom < l.flick.top);
+                assert!(r.left >= 0 && r.right <= (W * k).round() as i32);
+                for other in &l.sectors[..i] {
+                    assert!(
+                        r.bottom < other.top
+                            || r.top > other.bottom
+                            || r.right < other.left
+                            || r.left > other.right
+                    );
+                }
+                let (x, y) = center(r);
+                assert_eq!(l.hit(Page::Wheel, x, y, 0, 0, 0), Some(Item::Sector(i)));
+            }
+            let (x, y) = center(l.flick);
+            assert_eq!(l.hit(Page::Wheel, x, y, 0, 0, 0), Some(Item::Flick));
+            let (x, y) = center(l.open_json);
+            assert_eq!(l.hit(Page::Wheel, x, y, 0, 0, 0), Some(Item::WheelReset));
+            assert!(l.open_json.right < l.status.left);
         }
     }
 

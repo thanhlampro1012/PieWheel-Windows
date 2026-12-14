@@ -342,7 +342,7 @@ impl Renderer {
 
             let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
                 .map_err(|e| format!("DWriteCreateFactory: {e}"))?;
-            let fmt_icon = text_format(&dw, w!("Segoe MDL2 Assets"), 19.0, 400)?;
+            let fmt_icon = text_format(&dw, w!("Segoe MDL2 Assets"), 21.0, 400)?;
             // Font theo Dynamic Island (mặc định Segoe UI Variable Text); chưa cài → Segoe UI.
             let font = crate::theme::ui_font();
             let mut family: Vec<u16> = font.family.encode_utf16().chain([0]).collect();
@@ -350,8 +350,8 @@ impl Renderer {
                 family = "Segoe UI\0".encode_utf16().collect();
             }
             let fam = PCWSTR(family.as_ptr());
-            let fmt_label = text_format(&dw, fam, 11.5 * font.scale, font.label_weight())
-                .or_else(|_| text_format(&dw, w!("Segoe UI"), 11.5, 600))?;
+            let fmt_label = text_format(&dw, fam, 12.5 * font.scale, font.label_weight())
+                .or_else(|_| text_format(&dw, w!("Segoe UI"), 12.5, 600))?;
             let fmt_sub = text_format(&dw, fam, 10.0 * font.scale, font.sub_weight())
                 .or_else(|_| text_format(&dw, w!("Segoe UI"), 10.0, 400))?;
 
@@ -535,18 +535,26 @@ impl Renderer {
                 &self.shadow,
             );
 
-            // 6 cánh.
+            let accent = theme::highlight();
+            let (glass, corner) = theme::wheel_glass();
+            let white = Rgba::hex(0xffffff, 1.0);
+            let ink = Rgba::hex(0x10151c, 1.0);
+            // Số theo vị trí phím, màu theo lệnh sau khi sắp xếp.
             for (position, slot) in Slot::ALL.iter().enumerate() {
                 let i = v.order[position];
                 let h = v.hover[i].clamp(0.0, 1.2);
+                let active = h.min(1.0);
                 let motion = if v.reduced_motion { 0.0 } else { h };
-                let push = 7.0 * motion;
+                let push = 5.0 * motion;
                 let (dx, dy) = geometry::polar(0.0, 0.0, push, slot.angle());
-                self.set_transform(s * (1.0 + 0.06 * motion.min(1.0)), c + dx * s, c + dy * s);
+                self.set_transform(s * (1.0 + 0.04 * motion.min(1.0)), c + dx * s, c + dy * s);
                 let geo = &self.sectors[position];
                 let avail = v.available[i];
-
-                let glass = theme::wheel_glass().0;
+                let tone = if avail {
+                    theme::slot_color(Slot::ALL[i])
+                } else {
+                    theme::FG_MUTED
+                };
                 let tint = if let Some(brush) = &self.backdrop {
                     brush.SetOpacity(op);
                     self.dc.FillGeometry(geo, brush, None);
@@ -554,67 +562,88 @@ impl Renderer {
                 } else {
                     glass.a
                 };
-                let base = glass.with_alpha(tint * op);
-                let fill = base.mix(theme::accent_tint(0.97 * op), h.min(1.0));
+                let base = glass
+                    .mix(ink, 0.5)
+                    .mix(tone, if avail { 0.10 } else { 0.0 });
+                let fill = base
+                    .with_alpha(tint * op)
+                    .mix(ink.mix(accent, 0.30).with_alpha(op), active);
                 self.set(fill);
                 self.dc.FillGeometry(geo, &self.brush, None);
 
                 let pinned_ring = Slot::ALL[i] == Slot::Pin && v.pinned;
                 let stroke = if pinned_ring {
-                    theme::accent().with_alpha(op)
+                    accent.with_alpha(op)
                 } else {
-                    theme::BORDER
-                        .mix(theme::accent(), h.min(1.0))
-                        .with_alpha(op)
+                    base.mix(tone, 0.32).mix(accent, active).with_alpha(op)
                 };
                 self.set(stroke);
-                let sw = if pinned_ring {
-                    1.8
-                } else {
-                    1.0 + 0.6 * h.min(1.0)
-                };
+                let sw = if pinned_ring { 1.8 } else { 1.0 + 1.2 * active };
                 self.dc.DrawGeometry(geo, &self.brush, sw, None);
 
-                // Icon + nhãn tại tâm cánh.
-                let mid_r = (INNER_R + OUTER_R) / 2.0 + 4.0;
+                let (nx, ny) = geometry::polar(0.0, 0.0, INNER_R + 13.0, slot.angle());
+                let badge = D2D1_ELLIPSE {
+                    point: pt((nx, ny)),
+                    radiusX: 9.0,
+                    radiusY: 9.0,
+                };
+                self.set(ink.mix(accent, active).with_alpha(op));
+                self.dc.FillEllipse(&badge, &self.brush);
+                self.text(
+                    ["1", "2", "3", "4", "5", "6", "7", "8"][position],
+                    &self.fmt_sub,
+                    nx,
+                    ny,
+                    16.0,
+                    16.0,
+                    tone.mix(ink, active).with_alpha(op),
+                );
+
+                // Chừa khoảng trống cho số ở mép trong và dòng phụ trên các cánh chéo.
+                let mid_r = match position {
+                    0 | 4 => 116.0,
+                    1 | 7 => 114.0,
+                    _ => 110.0,
+                };
                 let (ix, iy) = geometry::polar(0.0, 0.0, mid_r, slot.angle());
                 let fg = if avail {
-                    theme::FG.mix(Rgba::hex(0xffffff, 1.0), h.min(1.0) * 0.6)
+                    Rgba::hex(0xeff4fa, 1.0)
                 } else {
                     theme::FG_MUTED
                 };
-                let icon_c = if avail && (h > 0.05 || pinned_ring) {
-                    theme::accent().mix(fg, 0.25)
-                } else {
-                    fg
-                };
+                let sub = v.sublabels[i].filter(|s| !s.is_empty());
+                let lift = if sub.is_some() { 6.0 } else { 0.0 };
                 self.text(
                     v.icons[i],
                     &self.fmt_icon,
                     ix,
-                    iy - 13.0,
+                    iy - 10.0 - lift,
                     30.0,
                     24.0,
-                    icon_c.with_alpha(op),
+                    tone.mix(white, active * 0.8).with_alpha(op),
                 );
                 self.text(
                     v.labels[i],
                     &self.fmt_label,
                     ix,
-                    iy + 6.0,
-                    74.0,
-                    16.0,
-                    fg.with_alpha(op),
+                    iy + 13.0 - lift,
+                    if position == 0 { 70.0 } else { 76.0 },
+                    20.0,
+                    fg.mix(white, active).with_alpha(op),
                 );
-                if let Some(sub) = v.sublabels[i] {
+                if let Some(sub) = sub {
                     self.text(
                         sub,
                         &self.fmt_sub,
                         ix,
-                        iy + 20.0,
-                        70.0,
-                        14.0,
-                        theme::FG_MUTED.with_alpha(op),
+                        iy + 24.0,
+                        match position {
+                            1 | 7 => 66.0,
+                            4 => 90.0,
+                            _ => 62.0,
+                        },
+                        16.0,
+                        theme::FG.mix(white, active).with_alpha(op),
                     );
                 }
             }
@@ -627,7 +656,11 @@ impl Renderer {
                 self.set_transform(s, c + x * s, c + y * s);
                 let h = chip.hover.clamp(0.0, 1.0);
                 let a = op * co.min(1.0);
-                let grow = 1.0 + 0.08 * h;
+                let grow = if v.reduced_motion {
+                    1.0
+                } else {
+                    1.0 + 0.08 * h
+                };
                 let rect = D2D_RECT_F {
                     left: -CHIP_W / 2.0 * grow,
                     top: -CHIP_H / 2.0 * grow,
@@ -636,16 +669,12 @@ impl Renderer {
                 };
                 let rr = D2D1_ROUNDED_RECT {
                     rect,
-                    radiusX: theme::wheel_glass().1.min(CHIP_H / 2.0),
-                    radiusY: theme::wheel_glass().1.min(CHIP_H / 2.0),
+                    radiusX: corner.min(CHIP_H / 2.0),
+                    radiusY: corner.min(CHIP_H / 2.0),
                 };
-                self.set(
-                    theme::CARD
-                        .mix(theme::accent_tint(1.0), h)
-                        .with_alpha(0.97 * a),
-                );
+                self.set(theme::BG.mix(ink.mix(accent, 0.30), h).with_alpha(0.97 * a));
                 self.dc.FillRoundedRectangle(&rr, &self.brush);
-                self.set(theme::BORDER.mix(theme::accent(), h).with_alpha(a));
+                self.set(theme::BORDER.mix(accent, h).with_alpha(a));
                 self.dc
                     .DrawRoundedRectangle(&rr, &self.brush, 1.0 + 0.5 * h, None);
                 let fg = theme::FG.mix(Rgba::hex(0xffffff, 1.0), h * 0.6);
@@ -663,42 +692,38 @@ impl Renderer {
             // Nút tâm (Hủy).
             self.set_transform(s, c, c);
             let ch = v.center_hover.clamp(0.0, 1.0);
-            let cr = DEAD_ZONE - 4.0;
+            let cr = DEAD_ZONE;
             let ell = D2D1_ELLIPSE {
                 point: pt((0.0, 0.0)),
                 radiusX: cr,
                 radiusY: cr,
             };
-            self.set(
-                theme::BG
-                    .mix(Rgba::hex(0x3c2a2c, 1.0), ch)
-                    .with_alpha(0.97 * op),
-            );
+            self.set(ink.mix(Rgba::hex(0x49252e, 1.0), ch).with_alpha(0.97 * op));
             self.dc.FillEllipse(&ell, &self.brush);
-            self.set(theme::BORDER.mix(theme::DANGER, ch).with_alpha(op));
-            self.dc.DrawEllipse(&ell, &self.brush, 1.0, None);
+            self.set(accent.mix(theme::DANGER, ch).with_alpha(op));
+            self.dc.DrawEllipse(&ell, &self.brush, 1.6, None);
             self.text(
                 theme::CANCEL_ICON,
                 &self.fmt_icon,
                 0.0,
-                if v.center_label.is_some() { -5.0 } else { 0.0 },
+                if v.center_label.is_some() { -7.0 } else { 0.0 },
                 30.0,
                 30.0,
-                theme::FG_MUTED.mix(theme::DANGER, ch).with_alpha(op),
+                theme::FG.mix(Rgba::hex(0xffa4a4, 1.0), ch).with_alpha(op),
             );
             if let Some(name) = v.center_label {
                 self.text(
                     name,
                     &self.fmt_sub,
                     0.0,
-                    17.0,
-                    DEAD_ZONE * 2.0 - 10.0,
-                    12.0,
-                    theme::FG_MUTED.with_alpha(op * 0.9),
+                    13.0,
+                    DEAD_ZONE * 2.0 - 16.0,
+                    16.0,
+                    theme::FG.with_alpha(op),
                 );
             }
 
-            // Dải gợi ý hướng dẫn: mép trên cửa sổ, trên chip 12h (chip cao nhất ở y ≈ 38 DIP).
+            // Dải gợi ý ở mép trên cửa sổ, trên chip 12h.
             if let Some(hint) = v.hint {
                 self.set_transform(1.0, c, 18.0);
                 let rr = D2D1_ROUNDED_RECT {

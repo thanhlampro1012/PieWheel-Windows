@@ -1,5 +1,12 @@
 # Changelog
 
+## Chưa phát hành
+
+- Windows hiển thị số phím, màu và biểu tượng trên tám cánh. Vòng chọn và Studio tự thu nhỏ khi không đủ chỗ ở DPI cao.
+- Trong Studio, có thể kéo thả, bấm hai cánh hoặc dùng bàn phím để đổi chỗ. Có thể đặt lại thứ tự cánh trước khi lưu. Sửa lỗi mất bố cục và tùy chọn vẩy chuột phải khi lưu.
+- Profiles dùng số cánh theo bố cục hiện tại. Thư viện hiển thị hàng đang sửa và số kết quả. Khi lưu gặp lỗi, Studio chuyển đến mục cần sửa.
+- Mỗi lần chạy Studio E2E mặc định dùng thư mục tạm mới. Khi truyền `-Dir`, chọn đường dẫn mới hoặc thư mục trống.
+
 ## v2.9.2 (2026-12-12)
 
 - CI chạy thêm trên các nhánh feature và release. Khi phát hành, kiểm tra tag, lịch sử main, Clippy và bản chạy thử Windows. Đính kèm nội dung changelog và `SHA256SUMS.txt`.

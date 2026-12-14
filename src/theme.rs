@@ -60,6 +60,36 @@ pub fn accent() -> Rgba {
     Rgba::hex(accent_rgb(), 1.0)
 }
 
+/// Màu đi theo chức năng, kể cả khi người dùng đổi vị trí cánh.
+#[cfg(windows)]
+pub fn slot_color(slot: Slot) -> Rgba {
+    let rgb = match slot {
+        Slot::Pin => 0xffc66d,
+        Slot::SnapLens => 0x62e1ca,
+        Slot::SnapLeft | Slot::SnapRight => 0x80baff,
+        Slot::Smart => 0xff9e91,
+        Slot::Island => 0x73def5,
+        Slot::History => 0xc1a7ff,
+        Slot::TextTools => 0xffa6ce,
+    };
+    Rgba::hex(rgb, 1.0)
+}
+
+/// Giữ màu nhấn tùy chọn đủ sáng cho chữ tối trên nút và đường viền trên nền tối.
+#[cfg(windows)]
+pub fn highlight() -> Rgba {
+    let c = accent();
+    let brightness = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    if brightness < 0.62 {
+        c.mix(
+            Rgba::hex(0xffffff, 1.0),
+            (0.62 - brightness) / (1.0 - brightness),
+        )
+    } else {
+        c
+    }
+}
+
 /// Nền cánh / chip đang chọn: accent pha tối với nền (accent mặc định → ≈ `#2f4a6e`).
 static GLASS: AtomicU32 = AtomicU32::new(0);
 pub fn set_glass(preset: &str) -> bool {
