@@ -39,7 +39,7 @@ pub const BG: Rgba = Rgba::hex(0x22272e, 1.0);
 pub const CARD: Rgba = Rgba::hex(0x2d333b, 1.0);
 pub const BORDER: Rgba = Rgba::hex(0x444c56, 1.0);
 pub const FG: Rgba = Rgba::hex(0xcdd9e5, 1.0);
-pub const FG_MUTED: Rgba = Rgba::hex(0xc2cedb, 1.0);
+pub const FG_MUTED: Rgba = Rgba::hex(0xadbac7, 1.0);
 #[cfg(test)]
 pub const ACCENT: Rgba = Rgba::hex(0x539bf5, 1.0);
 

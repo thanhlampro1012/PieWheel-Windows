@@ -67,8 +67,8 @@ function PickRow($i) { Click 600 (& $ROW_Y $i) }
 function Save { [S]::SendMessage($h, 0x0111, [IntPtr]1, [IntPtr]::Zero) | Out-Null }
 function Alive { [S]::FindWindow("PieWheelStudio", [NullString]::Value) -ne [IntPtr]::Zero }
 
-Click 248 32; Shot "1_general.png"                    # tab Chung
-Click 352 32; Shot "2_profiles.png"                   # tab Profiles
+Click 89 48; Shot "1_general.png"                     # tab Chung
+Click 227 48; Shot "2_profiles.png"                   # tab Profiles
 
 # Profile 0: doi ten, hang 2 = lenh chay, hang 3 = to hop phim sai -> Luu bi chan.
 SetText 201 "Hoc tap (test)"
@@ -103,7 +103,7 @@ Key $h 0x20                                           # Space
 Shot "6_keyboard.png"
 Click 567 (& $ROW_Y 0)                                # cot sao hang 0 -> thay canh chinh
 Shot "7_star.png"
-Click 456 32                                          # tab Lich su
+Click 365 48                                          # tab Lich su
 Shot "8_history.png"
 Check (Alive) "Tab Lich su mo duoc"
 Save

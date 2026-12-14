@@ -381,7 +381,7 @@ fn layout(k: f32) -> Layout {
     let (cx, cw) = (dx, 132.0);
     let (ix, iw) = (dx + cw + 8.0, W - PAD - dx - cw - 8.0);
     Layout {
-        title: r(PAD, 18.0, W - PAD * 2.0 - 40.0, 30.0),
+        title: r(PAD, 8.0, 250.0, 24.0),
         close: r(W - 16.0 - 34.0, 14.0, 34.0, 34.0),
         sections: [
             (r(lx, 62.0, col, 18.0), "NỘP BÀI", "SUBMIT"),
@@ -415,7 +415,7 @@ fn layout(k: f32) -> Layout {
             W - PAD * 2.0 - 160.0 - 96.0 * 2.0 - 20.0,
             34.0,
         ),
-        tabs: std::array::from_fn(|i| r(184.0 + i as f32 * 98.0, 16.0, 98.0, 32.0)),
+        tabs: std::array::from_fn(|i| r(PAD + i as f32 * 138.0, 34.0, 130.0, 28.0)),
         sectors: std::array::from_fn(|i| {
             let (x, y) =
                 crate::geometry::polar(320.0, 240.0, 122.0, crate::geometry::Slot::ALL[i].angle());
@@ -3104,14 +3104,22 @@ mod tests {
             assert!(l.prof_default.top > l.prof_up.bottom);
             // Link chân trang không đè vùng thông báo.
             assert!(l.export.right < l.status.left);
-            // Tab nằm sau chữ tiêu đề, trước số phiên bản / nút đóng.
-            assert!(l.tabs[1].right < l.close.left - (60.0 * k) as i32);
+            // Bốn tab nằm trong hàng riêng và không chồng nút đóng.
+            for (i, tab) in l.tabs.iter().enumerate() {
+                assert!(
+                    tab.left >= 0 && tab.right < l.close.left,
+                    "tab {i}: {tab:?}"
+                );
+                let (x, y) = center(*tab);
+                let page = match i {
+                    0 => Page::General,
+                    1 => Page::Profiles,
+                    2 => Page::History,
+                    _ => Page::Wheel,
+                };
+                assert_eq!(l.hit(Page::General, x, y, 0, 0, 0), Some(Item::Tab(page)));
+            }
             let p = Page::Profiles;
-            let (x, y) = center(l.tabs[1]);
-            assert_eq!(
-                l.hit(Page::General, x, y, 0, 0, 0),
-                Some(Item::Tab(Page::Profiles))
-            );
             // Danh sách đã cuộn 5 dòng → dòng thấy thứ 2 là profile số 7.
             let (x, y) = center(l.prof_rows[2]);
             assert_eq!(l.hit(p, x, y, 5, 0, 0), Some(Item::ProfSel(7)));
