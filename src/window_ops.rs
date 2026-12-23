@@ -157,7 +157,7 @@ pub fn toggle_pin(hwnd: HWND) -> bool {
         );
         // Viền sáng mỏng báo hiệu (Windows 11; Windows 10 bỏ qua lỗi).
         let border: u32 = if pin {
-            crate::gdi::colorref(crate::theme::enamel()).0
+            crate::gdi::colorref(crate::theme::accent()).0
         } else {
             0xFFFF_FFFF // DWMWA_COLOR_DEFAULT
         };

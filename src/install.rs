@@ -221,7 +221,7 @@ fn create_shortcut(lnk: &Path, target: &Path) -> windows::core::Result<()> {
         if let Some(dir) = target.parent() {
             sl.SetWorkingDirectory(&HSTRING::from(dir.as_os_str()))?;
         }
-        sl.SetDescription(w!("Menu tròn mở bằng một phím"))?;
+        sl.SetDescription(w!("PieWheel — vòng tròn tiện ích"))?;
         let pf: IPersistFile = sl.cast()?;
         pf.Save(&HSTRING::from(lnk.as_os_str()), true)
     }
@@ -357,8 +357,8 @@ pub fn uninstall(vi: bool, quiet: bool) -> i32 {
     }
     let wipe = !quiet
         && ask(t(
-            "Xóa luôn thực đơn, cài đặt và nhật ký của bạn?\n\nChọn No để giữ lại cho lần cài sau.",
-            "Also delete your menus, settings and logs?\n\nChoose No to keep them for next time.",
+            "Xoá luôn cài đặt cá nhân (profiles, config, nhật ký)?\n\nChọn No để giữ lại nếu sau này cài lại.",
+            "Also delete your settings (profiles, config, logs)?\n\nChoose No to keep them for a reinstall.",
         ));
     if wipe {
         let _ = std::fs::remove_dir_all(crate::config::app_data_dir());

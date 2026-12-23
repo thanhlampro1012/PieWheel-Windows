@@ -806,9 +806,9 @@ fn need_ax(vi: bool) -> bool {
     sys::notify(
         "PieWheel",
         if vi {
-            "PieWheel cần quyền Trợ năng. Mở System Settings, Privacy & Security, Accessibility rồi bật PieWheel."
+            "Cần quyền Trợ năng: System Settings → Privacy & Security → Accessibility → bật PieWheel."
         } else {
-            "PieWheel needs Accessibility access. Open System Settings, Privacy & Security, Accessibility and turn it on."
+            "Accessibility permission needed: System Settings → Privacy & Security → Accessibility."
         },
     );
     false
@@ -886,7 +886,7 @@ fn lens(vi: bool) {
         let text = text.trim().to_string();
         if text.is_empty() {
             sys::notify(
-                if vi { "Soi chữ" } else { "Read text" },
+                "SnapLens",
                 if vi {
                     "Không thấy chữ hay mã QR trong vùng đã chọn."
                 } else {
@@ -898,9 +898,9 @@ fn lens(vi: bool) {
         sys::set_clipboard_text(&text);
         push_history(&text);
         let title = if vi {
-            "Đã chép chữ"
+            "SnapLens · đã copy"
         } else {
-            "Text copied"
+            "SnapLens · copied"
         };
         sys::notify(title, &preview(&text));
     });
@@ -1027,7 +1027,7 @@ fn finder(terminal: bool, vi: bool) {
             sys::notify(
                 "PieWheel",
                 if vi {
-                    "Finder chưa cho phép PieWheel. Bật trong System Settings, mục Automation."
+                    "Finder chưa cho phép điều khiển (System Settings → Automation)."
                 } else {
                     "Finder automation not allowed."
                 },
@@ -1073,7 +1073,7 @@ fn finder_submit(cfg: config::AppConfig) {
                 sys::notify(
                     title,
                     if vi {
-                        "Finder chưa cho phép PieWheel. Bật trong System Settings, mục Automation."
+                        "Finder chưa cho phép điều khiển (System Settings → Automation)."
                     } else {
                         "Finder automation not allowed."
                     },
@@ -1095,19 +1095,19 @@ fn finder_submit(cfg: config::AppConfig) {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                let mut body = name;
+                let mut body = format!("→ {name}");
                 if r.archived.is_some() {
                     body.push_str(if vi {
-                        ". Bài cũ cất trong _DaNop"
+                        " · bài cũ đã cất vào _DaNop"
                     } else {
-                        ". The old file is now in _DaNop"
+                        " · old file moved to _DaNop"
                     });
                 }
                 if copied {
                     body.push_str(if vi {
-                        ". Đường dẫn đã chép, dán vào hộp chọn file"
+                        " · đã copy đường dẫn (⌘V ở hộp thoại Upload)"
                     } else {
-                        ". Path copied, paste it in the upload window"
+                        " · path copied (⌘V in the upload dialog)"
                     });
                 }
                 sys::notify(title, &body);
@@ -1128,8 +1128,8 @@ fn quick_note(vi: bool) {
             alert,
             "setInformativeText:",
             t(
-                "Đã lưu vào ghi_chu.md, trong Thư mục dữ liệu.",
-                "Saved to ghi_chu.md in the Data folder.",
+                "Lưu vào ghi_chu.md (menu → Thư mục dữ liệu).",
+                "Saved to ghi_chu.md (menu → Data folder).",
             ),
         );
         let _: Id = send1(alert, "addButtonWithTitle:", t("Lưu", "Save"));
@@ -1245,10 +1245,7 @@ fn custom(a: &profiles::CustomAction, vi: bool) {
     match a.kind.as_str() {
         "keys" => {
             if need_ax(vi) && !sys::post_combo(&a.value) {
-                sys::notify(
-                    "PieWheel",
-                    &format!("{}: không chạy được {}", a.label, a.value),
-                );
+                sys::notify("PieWheel", &format!("{} ✕ {}", a.label, a.value));
             }
         }
         "url" => {
@@ -1436,7 +1433,11 @@ fn fill_menu(a: &App, menu: Id) {
             on,
         );
     }
-    let tm = submenu(menu, tg, &t("Miếng Chữ", "Text slice"));
+    let tm = submenu(
+        menu,
+        tg,
+        &t("Văn bản (cánh 10h)", "Text tools (10 o'clock)"),
+    );
     for m in TextMode::ALL {
         add_item(
             tm,
@@ -1447,7 +1448,7 @@ fn fill_menu(a: &App, menu: Id) {
         );
     }
     if !a.cfg.profiles.is_empty() {
-        let pm = submenu(menu, tg, &t("Thực đơn", "Menu"));
+        let pm = submenu(menu, tg, &t("Profile", "Profile"));
         for (i, p) in a.cfg.profiles.iter().enumerate().take(20) {
             add_item(
                 pm,
@@ -1491,7 +1492,13 @@ fn fill_menu(a: &App, menu: Id) {
     add_item(lm, tg, "Tiếng Việt", TAG_LANG_VI, vi);
     add_item(lm, tg, "English", TAG_LANG_EN, !vi);
     separator(menu);
-    add_item(menu, tg, &t("Chữ đã đọc", "Text read"), TAG_HISTORY, false);
+    add_item(
+        menu,
+        tg,
+        &t("Lịch sử SnapLens…", "SnapLens history…"),
+        TAG_HISTORY,
+        false,
+    );
     add_item(
         menu,
         tg,
@@ -1516,8 +1523,8 @@ fn fill_menu(a: &App, menu: Id) {
         menu,
         tg,
         &t(
-            "Cấp quyền ghi màn hình để soi chữ",
-            "Allow Screen Recording to read text",
+            "Cấp quyền ghi màn hình (SnapLens)…",
+            "Screen Recording (SnapLens)…",
         ),
         TAG_SCREEN,
         false,
@@ -1754,9 +1761,9 @@ fn show_history_menu(vi: bool) {
         })
         .unwrap_or_default();
     let empty = if vi {
-        "Chưa đọc chữ nào"
+        "Chưa có kết quả SnapLens nào"
     } else {
-        "No text read yet"
+        "No SnapLens results yet"
     };
     popup_menu(&items, empty);
 }
@@ -1773,7 +1780,7 @@ fn show_submit_log(vi: bool) {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
             (
-                format!("{}  {name}", crate::submit_pro::pretty_time(&e.time)),
+                format!("{} · {name}", crate::submit_pro::pretty_time(&e.time)),
                 TAG_LOG_ITEM + i as isize,
             )
         })
@@ -1840,7 +1847,7 @@ fn popup_menu(items: &[(String, isize)], empty: &str) {
 // Icon thanh menu
 // ---------------------------------------------------------------------------
 
-pub(crate) mod art {
+mod art {
     include!("../icon_art.rs");
 }
 
@@ -2158,9 +2165,9 @@ fn check_update(vi: bool) {
                 sys::notify(
                     "PieWheel",
                     &if vi {
-                        format!("Có bản {tag}. Bấm biểu tượng trên thanh menu để tải.")
+                        format!("Có bản mới {tag} — mở icon trên thanh menu để tải.")
                     } else {
-                        format!("{tag} is out. Click the menu bar icon to download it.")
+                        format!("{tag} is available — open the menu bar icon to download.")
                     },
                 );
             }
@@ -2491,10 +2498,10 @@ pub fn run() {
                 "PieWheel",
                 &if app.cfg.mac_hide_icon {
                     format!(
-                        "Giữ {hk} để mở bánh, mở lại PieWheel để vào cài đặt. Hold {hk} for the pie, reopen PieWheel for settings."
+                        "Giữ {hk} để mở vòng tròn. Mở lại PieWheel (Spotlight) để vào Cài đặt. · Hold {hk} for the wheel; reopen PieWheel for Settings."
                     )
                 } else {
-                    format!("Giữ {hk} để mở bánh. Hold {hk} to open the pie.")
+                    format!("Giữ {hk} để mở vòng tròn · Hold {hk} to open the wheel")
                 },
             );
             if !sys::ax_trusted(false) {

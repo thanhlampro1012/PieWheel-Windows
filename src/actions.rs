@@ -166,8 +166,8 @@ pub fn spawn_submit(main: isize, explorer_hwnd: isize, cfg: AppConfig) {
                 title,
                 tr(
                     vi,
-                    "Bạn chưa điền MSSV và họ tên. Mở cài đặt PieWheel, trang Chung.",
-                    "Add your student ID and name in PieWheel settings, General page.",
+                    "Chưa cài MSSV / Họ tên. Chuột phải icon PieWheel ở khay → Mở cấu hình.",
+                    "MSSV / name not set. Right-click the tray icon → Open settings.",
                 )
                 .to_string(),
                 true,
@@ -217,19 +217,19 @@ pub fn spawn_submit(main: isize, explorer_hwnd: isize, cfg: AppConfig) {
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_default();
-                let mut body = name;
+                let mut body = format!("→ {name}");
                 if r.archived.is_some() {
                     body.push_str(tr(
                         vi,
-                        "\nBài cũ cất trong _DaNop",
-                        "\nThe old file is now in _DaNop",
+                        "\nBài cũ đã cất vào _DaNop/",
+                        "\nOld file moved to _DaNop/",
                     ));
                 }
                 if copied {
                     body.push_str(tr(
                         vi,
-                        "\nĐường dẫn đã chép: dán vào hộp chọn file rồi nhấn Enter",
-                        "\nPath copied: paste it in the upload window and press Enter",
+                        "\nĐã copy đường dẫn: Ctrl+V → Enter ở hộp thoại Upload",
+                        "\nPath copied: Ctrl+V → Enter in the upload dialog",
                     ));
                 }
                 notify(main, title, body, false);
@@ -284,7 +284,7 @@ pub fn spawn_text(main: isize, mode: TextMode, vi: bool) {
                 title,
                 tr(
                     vi,
-                    "Đoạn này không phải JSON hợp lệ",
+                    "Đoạn chọn không phải JSON hợp lệ",
                     "Selection is not valid JSON",
                 )
                 .into(),
@@ -316,7 +316,7 @@ pub fn spawn_browser_link(main: isize, target: isize, vi: bool, markdown: bool) 
         std::thread::sleep(std::time::Duration::from_millis(120));
         let copied = clipboard::copy_selection();
         clipboard::send_combo(&[], VK_ESCAPE);
-        let title = tr(vi, "Chép link", "Copy link");
+        let title = tr(vi, "Copy link", "Copy link");
         match copied.filter(|u| looks_like_link(u)) {
             Some(url) => {
                 let page = context::page_title(&window_ops::title(hwnd));
@@ -325,7 +325,7 @@ pub fn spawn_browser_link(main: isize, target: isize, vi: bool, markdown: bool) 
                     clipboard::write_text(&md);
                     return notify(
                         main,
-                        tr(vi, "Đã chép link Markdown", "Markdown link copied"),
+                        tr(vi, "Đã copy link Markdown", "Markdown link copied"),
                         md,
                         false,
                     );
@@ -339,7 +339,7 @@ pub fn spawn_browser_link(main: isize, target: isize, vi: bool, markdown: bool) 
                         url.trim()
                     )
                 };
-                notify(main, tr(vi, "Đã chép link", "Link copied"), body, false);
+                notify(main, tr(vi, "Đã copy link", "Link copied"), body, false);
             }
             None => notify(
                 main,
@@ -487,12 +487,12 @@ pub fn spawn_explorer_copy_path(main: isize, target: isize, vi: bool) {
                 clipboard::write_text(&text);
                 notify(
                     main,
-                    tr(vi, "Đã chép đường dẫn", "Path copied"),
+                    tr(vi, "Đã copy đường dẫn", "Path copied"),
                     text,
                     false,
                 );
             }
-            Err(e) => notify(main, tr(vi, "Chép đường dẫn", "Copy path"), e, true),
+            Err(e) => notify(main, "Copy path", e, true),
         }
     });
 }
@@ -535,10 +535,10 @@ pub fn spawn_lens(main: isize, img: Image, at: (i32, i32), origin: (i32, i32), v
     std::thread::spawn(move || {
         let mut table = None;
         let found = match qr::decode_bgra(img.w, img.h, &img.bgra) {
-            Some(t) => Ok((tr(vi, "Mã QR, đã chép", "QR code, copied"), t)),
+            Some(t) => Ok((tr(vi, "Mã QR · đã copy", "QR code · copied"), t)),
             None => ocr::recognize(&img).map(|o| {
                 table = table::build(&o.words);
-                (tr(vi, "Đã chép chữ", "Text copied"), o.text)
+                (tr(vi, "Văn bản · đã copy", "Text · copied"), o.text)
             }),
         };
         let (title, text, copied) = match found {
@@ -546,7 +546,7 @@ pub fn spawn_lens(main: isize, img: Image, at: (i32, i32), origin: (i32, i32), v
                 clipboard::write_text(&text);
                 let lines = text.lines().count();
                 let title = if lines > 1 {
-                    format!("{title}, {lines} {}", tr(vi, "dòng", "lines"))
+                    format!("{title} · {lines} {}", tr(vi, "dòng", "lines"))
                 } else {
                     title.to_string()
                 };
@@ -555,16 +555,16 @@ pub fn spawn_lens(main: isize, img: Image, at: (i32, i32), origin: (i32, i32), v
             }
             // Không có chữ (vd hình vẽ, công thức) → vẫn cho ghim ảnh.
             Ok(_) => (
-                tr(vi, "Soi chữ", "Read text").to_string(),
+                "SnapLens".to_string(),
                 tr(
                     vi,
-                    "Không thấy chữ hay mã QR trong vùng này. Bạn vẫn có thể ghim nó lên màn hình.",
-                    "No text or QR code here. You can still pin it to the screen.",
+                    "Không nhận ra chữ hay mã QR nào — vẫn có thể ghim ảnh này lên màn hình.",
+                    "No text or QR code found — you can still pin this image.",
                 )
                 .to_string(),
                 false,
             ),
-            Err(e) => (tr(vi, "Soi chữ", "Read text").to_string(), e, false),
+            Err(e) => ("SnapLens".to_string(), e, false),
         };
         let url = copied && textops::is_url(&text);
         let card = Box::new(CardData {

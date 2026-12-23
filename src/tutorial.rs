@@ -13,7 +13,7 @@ pub enum Event {
     Ran,
     /// Vòng phụ vừa bung.
     SubOpened,
-    /// Lăn chuột ở giữa để đổi thực đơn.
+    /// Cuộn chuột ở tâm để đổi profile.
     ProfileScrolled,
 }
 
@@ -58,34 +58,34 @@ pub fn hint(step: usize, vi: bool, trigger: &str) -> Option<String> {
     let (v, e) = match step {
         0 => {
             return Some(if vi {
-                format!("Giữ {trigger} để mở bánh")
+                format!("Giữ {trigger} để mở vòng tròn")
             } else {
-                format!("Hold {trigger} to open the pie")
+                format!("Hold {trigger} to open the wheel")
             })
         }
         1 => {
             return Some(if vi {
-                format!("1/{n}  Về giữa rồi thả {trigger} để thôi")
+                format!("1/{n} · Đưa trỏ về tâm ✕ rồi thả {trigger} để hủy")
             } else {
-                format!("1/{n}  Go to the middle, let go of {trigger} to cancel")
+                format!("1/{n} · Point to the center ✕ and release {trigger}")
             })
         }
         2 => (
-            "Hất chuột về một miếng rồi thả để chọn",
-            "Flick towards a slice and let go to pick it",
+            "Hất chuột về 1 cánh rồi thả để chạy",
+            "Flick toward a petal and release to run it",
         ),
         3 => (
-            "Dừng trên một miếng để hiện thêm món",
-            "Rest on a slice to see more choices",
+            "Giữ yên trên 1 cánh ~0,2 giây để bung vòng phụ",
+            "Rest on a petal ~0.2 s to open its chips",
         ),
         4 => (
-            "Lăn chuột ở giữa để đổi thực đơn",
-            "Scroll over the middle to change menu",
+            "Cuộn chuột ở tâm để đổi profile",
+            "Scroll on the center to switch profile",
         ),
         _ => return None,
     };
     let body = if vi { v } else { e };
-    Some(format!("{step}/{n}  {body}"))
+    Some(format!("{step}/{n} · {body}"))
 }
 
 #[cfg(test)]
@@ -105,7 +105,7 @@ mod tests {
             s = advance(s, ev, true);
         }
         assert_eq!(s, 4);
-        assert!(hint(s, true, "CapsLock").unwrap().contains("thực đơn"));
+        assert!(hint(s, true, "CapsLock").unwrap().contains("profile"));
         s = advance(s, Event::ProfileScrolled, true);
         assert_eq!(s, STEPS);
         assert_eq!(hint(s, true, "CapsLock"), None);

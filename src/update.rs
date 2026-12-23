@@ -188,7 +188,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
 /// Kiểm tra file tải về có đúng là file GitHub công bố không.
 pub fn verify(rel: &Release, data: &[u8]) -> Result<(), String> {
     if data.len() as u64 != rel.size {
-        return Err(format!("sai kích thước ({}, cần {})", data.len(), rel.size));
+        return Err(format!("sai kích thước ({} ≠ {})", data.len(), rel.size));
     }
     if !data.starts_with(b"MZ") {
         return Err("không phải file .exe".into());

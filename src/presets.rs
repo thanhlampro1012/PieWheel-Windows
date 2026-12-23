@@ -301,7 +301,7 @@ pub static PRESETS: &[Preset] = &[
     k(FILES, "Đổi tên", "Rename", "F2"),
     k(FILES, "Thuộc tính", "Properties", "Alt+Enter"),
     k(FILES, "Thư mục cha", "Up folder", "Alt+Up"),
-    k(FILES, "Chép đường dẫn", "Copy path", "Ctrl+Shift+C"),
+    k(FILES, "Copy đường dẫn", "Copy path", "Ctrl+Shift+C"),
     k(FILES, "Xem trước", "Preview pane", "Alt+P"),
     k(FILES, "Khung chi tiết", "Details pane", "Alt+Shift+P"),
     o(FILES, "Downloads", "Downloads", "shell:Downloads"),

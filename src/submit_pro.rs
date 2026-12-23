@@ -105,13 +105,13 @@ pub enum Problem {
 impl Problem {
     pub fn message(&self, vi: bool) -> String {
         match (self, vi) {
-            (Problem::Empty(n), true) => format!("\"{n}\" đang trống, có thể bạn chưa lưu bài"),
+            (Problem::Empty(n), true) => format!("\"{n}\" rỗng (0 KB) — có thể chưa lưu bài"),
             (Problem::Empty(n), false) => format!("\"{n}\" is empty (0 KB)"),
             (Problem::Locked(n), true) => {
-                format!("\"{n}\" đang mở ở ứng dụng khác. Đóng file rồi nộp lại")
+                format!("\"{n}\" đang mở trong app khác (Word/PDF…) — đóng file rồi nộp lại")
             }
             (Problem::Locked(n), false) => {
-                format!("\"{n}\" is open in another app. Close it and try again")
+                format!("\"{n}\" is open in another app — close it first")
             }
             (Problem::TooBig { mb, limit }, true) => {
                 format!("Bài nặng {mb:.1} MB, vượt giới hạn {limit} MB (đổi trong config.json)")
@@ -290,9 +290,9 @@ pub fn submit_all(
     let vi = cfg.is_vi();
     let Some(base) = preview_name(cfg) else {
         return Err(if vi {
-            "Bạn chưa điền MSSV và họ tên trong cài đặt PieWheel.".into()
+            "Chưa cài MSSV / Họ tên (menu PieWheel → Cài đặt).".into()
         } else {
-            "Add your student ID and name in PieWheel settings.".into()
+            "Student ID / name not set (PieWheel menu → Settings).".into()
         });
     };
     let base = match paths.first().and_then(|p| p.parent()) {

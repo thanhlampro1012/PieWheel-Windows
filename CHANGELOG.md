@@ -1,19 +1,11 @@
 # Changelog
 
-## v3.0.0 (chưa phát hành)
+## Chưa phát hành
 
-Cái bánh giờ là bánh thật.
-
-- Tám miếng có vỏ và nhân riêng, nằm trên đĩa men. Đĩa xoay nhẹ khi mở, miếng bạn chọn được nhấc ra khi thả tay.
-- Gõ `0` khi bánh đang mở để làm lại việc vừa rồi.
-- Cài đặt được vẽ lại, có giao diện sáng và tối theo Windows. Xếp bánh bằng cách kéo thẳng từng miếng, bấm một miếng để biết nó làm gì và bạn đã dùng bao nhiêu lần.
-- Bảng Thực đơn chỉ hiện những hàng đang dùng. Danh sách món cho biết đang sửa hàng nào. Lưu bị lỗi thì con trỏ nhảy tới ô cần sửa.
-- Đổi chỗ miếng bằng chuột hoặc bàn phím, xếp lại như ban đầu được. Sửa lỗi mất vị trí miếng và tùy chọn vẩy chuột phải khi lưu.
-- Thẻ kết quả và lớp khoanh vùng không còn nháy, nhãn đọc rõ trên mọi nền.
-- Lời nhắc và menu viết lại ngắn hơn, cả tiếng Việt lẫn tiếng Anh. SnapLens gọi là Soi chữ, profile gọi là thực đơn.
-- Bản Mac dùng cùng màu nhân và đĩa men.
-- Bỏ kiểu kính mờ lấy từ Dynamic Island. Màu và font của Island vẫn được dùng nếu bạn đã chọn.
-- Kiểm thử cài đặt chạy trong thư mục tạm mới mỗi lần.
+- Windows hiển thị số phím, màu và biểu tượng trên tám cánh. Vòng chọn và Studio tự thu nhỏ khi không đủ chỗ ở DPI cao.
+- Trong Studio, có thể kéo thả, bấm hai cánh hoặc dùng bàn phím để đổi chỗ. Có thể đặt lại thứ tự cánh trước khi lưu. Sửa lỗi mất bố cục và tùy chọn vẩy chuột phải khi lưu.
+- Profiles dùng số cánh theo bố cục hiện tại. Thư viện hiển thị hàng đang sửa và số kết quả. Khi lưu gặp lỗi, Studio chuyển đến mục cần sửa.
+- Mỗi lần chạy Studio E2E mặc định dùng thư mục tạm mới. Khi truyền `-Dir`, chọn đường dẫn mới hoặc thư mục trống.
 
 ## v2.9.2 (2026-12-12)
 

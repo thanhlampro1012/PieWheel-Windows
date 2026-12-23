@@ -165,8 +165,7 @@ pub fn wheel(ctx: CGContextRef, v: &View) {
     let c = (WINDOW_DIP / 2.0) as f64;
     let op = v.opacity.clamp(0.0, 1.0);
     let s = v.scale.max(0.01) as f64;
-    let white = theme::ON_ENAMEL;
-    let crust = Rgba::hex(0xe2a95c, 1.0);
+    let white = Rgba::hex(0xffffff, 1.0);
     unsafe {
         // Bóng đổ mềm sau đĩa.
         CGContextSaveGState(ctx);
@@ -183,9 +182,8 @@ pub fn wheel(ctx: CGContextRef, v: &View) {
             26.0,
             sc,
         );
-        // Đĩa men, vành trắng ở mép.
-        fill(ctx, theme::enamel().with_alpha(op));
-        let r = OUTER_R as f64 + 7.0;
+        fill(ctx, theme::BG.with_alpha(0.9 * op));
+        let r = OUTER_R as f64 + 2.0;
         CGContextBeginPath(ctx);
         CGContextAddEllipseInRect(ctx, CGRect::new(-r, -r, 2.0 * r, 2.0 * r));
         CGContextDrawPath(ctx, 0);
@@ -193,17 +191,7 @@ pub fn wheel(ctx: CGContextRef, v: &View) {
         CGColorSpaceRelease(cs);
         CGContextRestoreGState(ctx);
 
-        CGContextSaveGState(ctx);
-        CGContextTranslateCTM(ctx, c, c);
-        CGContextScaleCTM(ctx, s, s);
-        stroke(ctx, theme::ON_ENAMEL.with_alpha(op), 2.0);
-        let r = OUTER_R as f64 + 5.0;
-        CGContextBeginPath(ctx);
-        CGContextAddEllipseInRect(ctx, CGRect::new(-r, -r, 2.0 * r, 2.0 * r));
-        CGContextDrawPath(ctx, 2);
-        CGContextRestoreGState(ctx);
-
-        // 6 miếng bánh: nhân theo chức năng, viền là vỏ bánh.
+        // 6 cánh.
         for (i, slot) in Slot::ALL.iter().enumerate() {
             let h = v.hover[i].clamp(0.0, 1.2);
             let (dx, dy) = geometry::polar(0.0, 0.0, 7.0 * h, slot.angle());
@@ -211,19 +199,30 @@ pub fn wheel(ctx: CGContextRef, v: &View) {
             CGContextTranslateCTM(ctx, c + dx as f64 * s, c + dy as f64 * s);
             CGContextScaleCTM(ctx, s, s);
             let avail = v.available[i];
-            let f = if avail {
-                theme::filling(*slot)
-            } else {
-                theme::PLAIN
-            };
-            fill(ctx, f.jam.with_alpha(op));
-            stroke(ctx, crust.with_alpha(op), 3.0 + 1.5 * h.min(1.0));
+            let base = theme::CARD.with_alpha(0.97 * op);
+            fill(ctx, base.mix(theme::accent_tint(0.97 * op), h.min(1.0)));
+            stroke(
+                ctx,
+                theme::BORDER
+                    .mix(theme::accent(), h.min(1.0))
+                    .with_alpha(op),
+                1.0 + 0.6 * h.min(1.0),
+            );
             sector_path(ctx, *slot);
             CGContextDrawPath(ctx, 3);
 
             let mid_r = (INNER_R + OUTER_R) / 2.0 + 4.0;
             let (ix, iy) = geometry::polar(0.0, 0.0, mid_r, slot.angle());
-            let fg = f.on;
+            let fg = if avail {
+                theme::FG.mix(white, h.min(1.0) * 0.6)
+            } else {
+                theme::FG_MUTED
+            };
+            let icon_c = if avail && h > 0.05 {
+                theme::accent().mix(fg, 0.25)
+            } else {
+                fg
+            };
             text(
                 ctx,
                 v.icons[i],
@@ -232,7 +231,7 @@ pub fn wheel(ctx: CGContextRef, v: &View) {
                 30.0,
                 17.0,
                 true,
-                fg.with_alpha(op),
+                icon_c.with_alpha(op),
             );
             text(
                 ctx,
@@ -245,12 +244,21 @@ pub fn wheel(ctx: CGContextRef, v: &View) {
                 fg.with_alpha(op),
             );
             if let Some(sub) = v.sublabels[i] {
-                text(ctx, sub, ix, iy + 20.0, 70.0, 9.5, false, fg.with_alpha(op));
+                text(
+                    ctx,
+                    sub,
+                    ix,
+                    iy + 20.0,
+                    70.0,
+                    9.5,
+                    false,
+                    theme::FG_MUTED.with_alpha(op),
+                );
             }
             CGContextRestoreGState(ctx);
         }
 
-        // Món thêm.
+        // Vòng phụ.
         let co = v.chips_open.clamp(0.0, 1.2);
         for chip in v.chips {
             let r = OUTER_R + (SUB_R - OUTER_R) * co;
@@ -262,15 +270,20 @@ pub fn wheel(ctx: CGContextRef, v: &View) {
             let a = op * co.min(1.0);
             let grow = 1.0 + 0.08 * h;
             let (w, hh) = ((CHIP_W * grow) as f64, (CHIP_H * grow) as f64);
-            fill(ctx, theme::ON_ENAMEL.mix(theme::enamel(), h).with_alpha(a));
+            fill(
+                ctx,
+                theme::CARD
+                    .mix(theme::accent_tint(1.0), h)
+                    .with_alpha(0.97 * a),
+            );
             stroke(
                 ctx,
-                theme::enamel().mix(theme::ON_ENAMEL, h).with_alpha(a),
-                1.5,
+                theme::BORDER.mix(theme::accent(), h).with_alpha(a),
+                1.0 + 0.5 * h,
             );
             rounded_rect(ctx, -w / 2.0, -hh / 2.0, w, hh, hh / 2.0);
             CGContextDrawPath(ctx, 3);
-            let fg = theme::enamel().mix(theme::ON_ENAMEL, h);
+            let fg = theme::FG.mix(white, h * 0.6);
             text(
                 ctx,
                 chip.label,
@@ -292,14 +305,19 @@ pub fn wheel(ctx: CGContextRef, v: &View) {
         let cr = (DEAD_ZONE - 4.0) as f64;
         fill(
             ctx,
-            theme::ON_ENAMEL.mix(theme::enamel(), ch).with_alpha(op),
+            theme::BG
+                .mix(Rgba::hex(0x3c2a2c, 1.0), ch)
+                .with_alpha(0.97 * op),
         );
-        stroke(ctx, theme::enamel().with_alpha(op), 1.5);
+        stroke(
+            ctx,
+            theme::BORDER.mix(theme::DANGER, ch).with_alpha(op),
+            1.0,
+        );
         CGContextBeginPath(ctx);
         CGContextAddEllipseInRect(ctx, CGRect::new(-cr, -cr, 2.0 * cr, 2.0 * cr));
         CGContextDrawPath(ctx, 3);
-        let mid = theme::enamel().mix(theme::ON_ENAMEL, ch).with_alpha(op);
-        let x_c = mid;
+        let x_c = theme::FG_MUTED.mix(theme::DANGER, ch).with_alpha(op);
         let x_y = if v.center_label.is_some() { -5.0 } else { 0.0 };
         text(ctx, "✕", 0.0, x_y, 30.0, 16.0, true, x_c);
         if let Some(name) = v.center_label {
@@ -311,15 +329,18 @@ pub fn wheel(ctx: CGContextRef, v: &View) {
                 DEAD_ZONE * 2.0 - 10.0,
                 9.0,
                 false,
-                mid,
+                theme::FG_MUTED.with_alpha(op * 0.9),
             );
         }
         CGContextRestoreGState(ctx);
 
         // Dải gợi ý hướng dẫn ở mép trên.
         if let Some(hint) = v.hint {
-            fill(ctx, theme::enamel().with_alpha(op));
-            stroke(ctx, theme::ON_ENAMEL.with_alpha(op), 1.5);
+            fill(
+                ctx,
+                theme::accent().mix(theme::BG, 0.35).with_alpha(0.97 * op),
+            );
+            stroke(ctx, theme::accent().with_alpha(op), 1.0);
             rounded_rect(ctx, c - 205.0, 5.0, 410.0, 26.0, 13.0);
             CGContextDrawPath(ctx, 3);
             text(

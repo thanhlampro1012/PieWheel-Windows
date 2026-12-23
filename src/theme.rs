@@ -1,8 +1,4 @@
-//! Bảng màu và nhãn VI/EN.
-//!
-//! Trên Windows, PieWheel là một cái bánh đặt trong đĩa men: màu men do người dùng chọn
-//! (hoặc theo Dynamic Island), mỗi miếng bánh có loại nhân riêng. Các cửa sổ khác dùng
-//! men trắng ban ngày, men xanh đêm khi Windows ở chế độ tối.
+//! Bảng màu GitHub Dark Dimmed (đồng bộ với Dynamic-Island-Windows) + nhãn VI/EN.
 
 use crate::context::AppKind;
 use crate::geometry::Slot;
@@ -39,15 +35,10 @@ impl Rgba {
     }
 }
 
-#[cfg(any(test, not(windows)))]
 pub const BG: Rgba = Rgba::hex(0x22272e, 1.0);
-#[cfg(not(windows))]
 pub const CARD: Rgba = Rgba::hex(0x2d333b, 1.0);
-#[cfg(not(windows))]
 pub const BORDER: Rgba = Rgba::hex(0x444c56, 1.0);
-#[cfg(not(windows))]
 pub const FG: Rgba = Rgba::hex(0xcdd9e5, 1.0);
-#[cfg(not(windows))]
 pub const FG_MUTED: Rgba = Rgba::hex(0xadbac7, 1.0);
 #[cfg(test)]
 pub const ACCENT: Rgba = Rgba::hex(0x539bf5, 1.0);
@@ -65,159 +56,66 @@ static ISLAND_RGB: AtomicU32 = AtomicU32::new(0x539bf5);
 /// Màu người dùng chọn trong Studio (`NO_USER` = Tự động theo Island).
 static USER_RGB: AtomicU32 = AtomicU32::new(NO_USER);
 
-#[cfg(not(windows))]
 pub fn accent() -> Rgba {
     Rgba::hex(accent_rgb(), 1.0)
 }
 
-/// Nhân của một miếng bánh: màu nhân và màu chữ viết trên nó (tương phản từ 4,5:1).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Filling {
-    pub jam: Rgba,
-    pub on: Rgba,
-}
-
-/// Nhân đi theo chức năng, kể cả khi người dùng đổi chỗ các miếng.
-pub fn filling(slot: Slot) -> Filling {
-    const CREAM: u32 = 0xfffaf0;
-    const COCOA: u32 = 0x33200f;
-    let (jam, on) = match slot {
-        Slot::Pin => (0xb81f36, CREAM),       // anh đào
-        Slot::SnapLens => (0xa5c63f, COCOA),  // chanh
-        Slot::SnapRight => (0x3f4aa8, CREAM), // việt quất
-        Slot::Smart => (0xf08a2b, COCOA),     // bí đỏ
-        #[cfg(windows)]
-        Slot::Island => (0x1c7a63, CREAM), // lá dứa
-        #[cfg(windows)]
-        Slot::History => (0x7a2f6d, CREAM), // mận
-        Slot::SnapLeft => (0x3f4aa8, CREAM),  // việt quất
-        Slot::TextTools => (0xfbd152, COCOA), // kem trứng
+/// Màu đi theo chức năng, kể cả khi người dùng đổi vị trí cánh.
+#[cfg(windows)]
+pub fn slot_color(slot: Slot) -> Rgba {
+    let rgb = match slot {
+        Slot::Pin => 0xffc66d,
+        Slot::SnapLens => 0x62e1ca,
+        Slot::SnapLeft | Slot::SnapRight => 0x80baff,
+        Slot::Smart => 0xff9e91,
+        Slot::Island => 0x73def5,
+        Slot::History => 0xc1a7ff,
+        Slot::TextTools => 0xffa6ce,
     };
-    Filling {
-        jam: Rgba::hex(jam, 1.0),
-        on: Rgba::hex(on, 1.0),
-    }
+    Rgba::hex(rgb, 1.0)
 }
 
-/// Miếng chưa dùng được lúc này: chỉ có đế bánh, chưa có nhân.
-pub const PLAIN: Filling = Filling {
-    jam: Rgba::hex(0xf0dcb4, 1.0),
-    on: Rgba::hex(0x6f5130, 1.0),
-};
-
-/// Tỷ lệ tương phản WCAG giữa hai màu đặc.
+/// Giữ màu nhấn tùy chọn đủ sáng cho chữ tối trên nút và đường viền trên nền tối.
 #[cfg(windows)]
-pub fn contrast(a: Rgba, b: Rgba) -> f32 {
-    let lum = |c: Rgba| {
-        let f = |v: f32| {
-            if v <= 0.04045 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
-    };
-    let (x, y) = (lum(a), lum(b));
-    (x.max(y) + 0.05) / (x.min(y) + 0.05)
-}
-
-#[cfg(windows)]
-static DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Đặt chế độ sáng / tối. Trả `true` nếu vừa đổi.
-#[cfg(windows)]
-pub fn set_dark(on: bool) -> bool {
-    DARK.swap(on, Relaxed) != on
-}
-
-/// Đọc lại chế độ sáng / tối của ứng dụng trong Windows.
-#[cfg(windows)]
-pub fn sync_dark() -> bool {
-    use windows::core::w;
-    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
-    if let Ok(v) = std::env::var("PIEWHEEL_DARK") {
-        return set_dark(v == "1");
-    }
-    let mut light = 1u32;
-    let mut size = 4u32;
-    let read = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
-            w!("AppsUseLightTheme"),
-            RRF_RT_REG_DWORD,
-            None,
-            Some((&mut light as *mut u32).cast()),
-            Some(&mut size),
+pub fn highlight() -> Rgba {
+    let c = accent();
+    let brightness = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    if brightness < 0.62 {
+        c.mix(
+            Rgba::hex(0xffffff, 1.0),
+            (0.62 - brightness) / (1.0 - brightness),
         )
-    };
-    set_dark(read.is_ok() && light == 0)
-}
-
-#[cfg(windows)]
-pub fn is_dark() -> bool {
-    DARK.load(Relaxed)
-}
-
-#[cfg(windows)]
-fn pick(light: u32, dark: u32) -> Rgba {
-    Rgba::hex(if is_dark() { dark } else { light }, 1.0)
-}
-
-/// Mặt men: nền cửa sổ.
-#[cfg(windows)]
-pub fn paper() -> Rgba {
-    pick(0xf4f7fb, 0x151e36)
-}
-/// Chỗ trũng / nổi trên mặt men: ô nhập, nút phụ.
-#[cfg(windows)]
-pub fn card() -> Rgba {
-    pick(0xffffff, 0x202b49)
-}
-/// Nền khi trỏ chuột vào.
-#[cfg(windows)]
-pub fn hover() -> Rgba {
-    pick(0xe3eaf5, 0x2d3a5f)
-}
-#[cfg(windows)]
-pub fn line() -> Rgba {
-    pick(0x8795ad, 0x6b7a9f)
-}
-#[cfg(windows)]
-pub fn ink() -> Rgba {
-    pick(0x14213d, 0xf3f6fc)
-}
-#[cfg(windows)]
-pub fn muted() -> Rgba {
-    pick(0x4d5b76, 0xb6c1d9)
-}
-#[cfg(windows)]
-pub fn danger() -> Rgba {
-    pick(0xb3202f, 0xff9d9d)
-}
-
-/// Màu men của đĩa, thanh tiêu đề và nút chính (chữ trắng luôn đọc rõ trên nó).
-pub fn enamel() -> Rgba {
-    #[cfg(windows)]
-    use crate::appicon::enamel_rgb;
-    #[cfg(not(windows))]
-    use crate::mac::app::art::enamel_rgb;
-    Rgba::hex(enamel_rgb(accent_rgb()), 1.0)
-}
-pub const ON_ENAMEL: Rgba = Rgba::hex(0xffffff, 1.0);
-
-/// Màu men dùng cho chữ và viền trên mặt men của cửa sổ.
-#[cfg(windows)]
-pub fn enamel_ink() -> Rgba {
-    let mut c = enamel();
-    let white = Rgba::hex(0xffffff, 1.0);
-    let mut i = 0;
-    while contrast(c, card()) < 4.6 && is_dark() && i < 40 {
-        c = c.mix(white, 0.06);
-        i += 1;
+    } else {
+        c
     }
-    c
+}
+
+/// Nền cánh / chip đang chọn: accent pha tối với nền (accent mặc định → ≈ `#2f4a6e`).
+static GLASS: AtomicU32 = AtomicU32::new(0);
+pub fn set_glass(preset: &str) -> bool {
+    let id = match preset {
+        "liquid" => 1,
+        "frosted" => 2,
+        "smoked" => 3,
+        "crystal" => 4,
+        _ => 0,
+    };
+    GLASS.swap(id, Relaxed) != id
+}
+pub fn glass_enabled() -> bool {
+    GLASS.load(Relaxed) != 0
+}
+pub fn wheel_glass() -> (Rgba, f32) {
+    match GLASS.load(Relaxed) {
+        1 => (Rgba::hex(0x213142, 0.93), 14.0),
+        2 => (Rgba::hex(0x374554, 0.98), 13.0),
+        3 => (Rgba::hex(0x20252b, 0.98), 9.0),
+        4 => (Rgba::hex(0x263744, 0.91), 16.0),
+        _ => (CARD, 12.0),
+    }
+}
+pub fn accent_tint(a: f32) -> Rgba {
+    BG.mix(accent(), 0.3).with_alpha(a)
 }
 
 pub fn accent_rgb() -> u32 {
@@ -249,16 +147,7 @@ pub fn set_user_accent(rgb: Option<u32>) -> bool {
 
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-/// Font đi kèm PieWheel (chữ thường và nhãn). Tiêu đề dùng [`DISPLAY_FONT`].
-#[cfg(windows)]
-pub const OWN_FONT: &str = "Signika";
-#[cfg(not(windows))]
-pub const OWN_FONT: &str = "Segoe UI Variable Text";
-#[cfg(windows)]
-pub const DISPLAY_FONT: &str = "Banh Display";
-
-/// Font chữ trên bánh: font riêng của PieWheel, trừ khi người dùng đã chọn font khác ở
-/// Dynamic Island.
+/// Font chữ trên vòng tròn (đọc theo Dynamic Island nếu có).
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiFont {
     pub family: String,
@@ -271,7 +160,7 @@ pub struct UiFont {
 impl Default for UiFont {
     fn default() -> Self {
         Self {
-            family: OWN_FONT.into(),
+            family: "Segoe UI Variable Text".into(),
             scale: 1.0,
             weight: 500,
         }
@@ -282,8 +171,7 @@ impl UiFont {
     pub fn new(family: &str, scale: f32, weight: u16) -> Self {
         let family = family.trim();
         Self {
-            // Segoe UI là font mặc định của Island, tức là người dùng chưa chọn gì.
-            family: if family.is_empty() || family.len() > 64 || family.starts_with("Segoe UI") {
+            family: if family.is_empty() || family.len() > 64 {
                 Self::default().family
             } else {
                 family.to_string()
@@ -295,6 +183,12 @@ impl UiFont {
             },
             weight: weight.clamp(400, 700),
         }
+    }
+    pub fn label_weight(&self) -> i32 {
+        self.weight as i32 + 100
+    }
+    pub fn sub_weight(&self) -> i32 {
+        self.weight as i32 - 100
     }
 }
 
@@ -325,7 +219,6 @@ pub fn parse_hex(s: &str) -> Option<u32> {
         .then(|| u32::from_str_radix(h, 16).ok())
         .flatten()
 }
-#[cfg(not(windows))]
 pub const DANGER: Rgba = Rgba::hex(0xe5534b, 1.0);
 
 /// COLORREF (0x00BBGGRR) của màu accent, dùng cho viền DWM khi ghim cửa sổ.
@@ -348,9 +241,6 @@ pub fn slot_icon(slot: Slot) -> &'static str {
     }
 }
 
-#[cfg(windows)]
-pub const CLOSE_ICON: &str = "\u{E8BB}";
-#[cfg(not(windows))]
 pub const CANCEL_ICON: &str = "\u{E711}";
 
 /// Icon cánh chính khi được thay bằng hành động riêng (theo loại: phím / URL / mở / chạy).
@@ -366,9 +256,7 @@ pub fn kind_icon(kind: &str) -> &'static str {
 pub fn slot_label(slot: Slot, vi: bool) -> &'static str {
     match (slot, vi) {
         #[cfg(windows)]
-        (Slot::Island, true) => "Tài liệu",
-        #[cfg(windows)]
-        (Slot::Island, false) => "Files",
+        (Slot::Island, _) => "Island",
         #[cfg(windows)]
         (Slot::History, b) => {
             if b {
@@ -379,12 +267,12 @@ pub fn slot_label(slot: Slot, vi: bool) -> &'static str {
         }
         (Slot::Pin, true) => "Ghim nổi",
         (Slot::Pin, false) => "Pin on top",
-        (Slot::SnapLens, true) => "Soi chữ",
-        (Slot::SnapLens, false) => "Read text",
+        (Slot::SnapLens, true) => "SnapLens",
+        (Slot::SnapLens, false) => "SnapLens",
         (Slot::SnapRight, true) => "Nửa phải",
         (Slot::SnapRight, false) => "Snap right",
-        (Slot::Smart, true) => "Theo app",
-        (Slot::Smart, false) => "By app",
+        (Slot::Smart, true) => "Thông minh",
+        (Slot::Smart, false) => "Smart",
         (Slot::SnapLeft, true) => "Nửa trái",
         (Slot::SnapLeft, false) => "Snap left",
         (Slot::TextTools, true) => "Văn bản",
@@ -404,11 +292,9 @@ pub fn unpin_label(vi: bool) -> &'static str {
 pub fn smart_label(kind: AppKind, vi: bool) -> &'static str {
     match (kind, vi) {
         (AppKind::Explorer, true) => "Nộp bài",
-        (AppKind::Explorer, false) => "Hand in",
-        (AppKind::Browser, true) => "Chép link",
-        (AppKind::Browser, false) => "Copy link",
-        (AppKind::Code, true) => "Sắp code",
-        (AppKind::Code, false) => "Tidy code",
+        (AppKind::Explorer, false) => "Submit",
+        (AppKind::Browser, _) => "Copy link",
+        (AppKind::Code, _) => "Format code",
         (AppKind::Other, true) => "Kính lúp",
         (AppKind::Other, false) => "Magnifier",
     }
@@ -428,12 +314,8 @@ pub fn smart_icon(kind: AppKind) -> &'static str {
 mod tests {
     use super::*;
 
-    /// Hai test cùng đổi màu dùng chung nên phải chạy lần lượt.
-    static COLOURS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     #[test]
     fn user_accent_wins_over_island() {
-        let _one = COLOURS.lock().unwrap_or_else(|e| e.into_inner());
         set_accent(0x539bf5);
         set_user_accent(None);
         assert!(set_accent(0xff7b72), "Tự động → theo màu Island");
@@ -451,35 +333,6 @@ mod tests {
             "về Tự động → lấy lại màu Island mới nhất"
         );
         set_accent(0x539bf5);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn every_text_colour_is_readable() {
-        let _one = COLOURS.lock().unwrap_or_else(|e| e.into_inner());
-        for slot in Slot::ALL {
-            let f = filling(slot);
-            assert!(contrast(f.jam, f.on) >= 4.5, "{slot:?}");
-        }
-        assert!(contrast(PLAIN.jam, PLAIN.on) >= 4.5);
-        let was = accent_rgb();
-        for dark in [false, true] {
-            set_dark(dark);
-            for bg in [paper(), card(), hover()] {
-                assert!(contrast(ink(), bg) >= 7.0);
-                assert!(contrast(muted(), bg) >= 4.5, "{dark} {bg:?}");
-            }
-            assert!(contrast(danger(), paper()) >= 4.5);
-            assert!(contrast(line(), card()) >= 3.0, "viền ô nhập {dark}");
-            for rgb in ACCENT_PALETTE.into_iter().chain([0, 0xffffff, 0x123456]) {
-                let e = Rgba::hex(crate::appicon::enamel_rgb(rgb), 1.0);
-                assert!(contrast(e, ON_ENAMEL) >= 4.9, "{rgb:06x}");
-                ACCENT_RGB.store(rgb, Relaxed);
-                assert!(contrast(enamel_ink(), card()) >= 4.5, "{rgb:06x} {dark}");
-            }
-        }
-        set_dark(false);
-        ACCENT_RGB.store(was, Relaxed);
     }
 
     #[test]

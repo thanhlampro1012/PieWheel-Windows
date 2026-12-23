@@ -1,6 +1,6 @@
 //! Frontend macOS: AppKit + CoreGraphics + CoreText + Carbon qua FFI (không crate ngoài).
 
-pub(crate) mod app;
+mod app;
 mod draw;
 mod e2e;
 mod ffi;

@@ -249,7 +249,11 @@ pub fn sync_theme() -> bool {
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     REDUCE_MOTION.store(reduce, std::sync::atomic::Ordering::Relaxed);
-    let mut changed = false;
+    let mut changed = crate::theme::set_glass(
+        key(&value, "glassPreset", "glass_preset")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default(),
+    );
     if let Some(rgb) = accent_from_value(&value) {
         changed |= crate::theme::set_accent(rgb);
     }
@@ -364,10 +368,11 @@ mod tests {
         .unwrap();
         assert_eq!(f.family, "Inter");
         assert_eq!(f.scale, 1.2);
+        assert_eq!(f.label_weight(), 800);
         let f = font_from_config(r#"{"font_family":"  ","font_weight":100}"#).unwrap();
         assert_eq!(f, crate::theme::UiFont::new("", 1.0, 400));
-        assert_eq!(f.family, "Signika");
-        assert_eq!(f.weight, 400);
+        assert_eq!(f.family, "Segoe UI Variable Text");
+        assert_eq!(f.sub_weight(), 300);
         assert!(font_from_config(r##"{"accentColor":"#fff000"}"##).is_none());
     }
 

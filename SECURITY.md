@@ -13,7 +13,7 @@ Không đăng công khai các bước tái hiện, mã khai thác, tệp nhạy 
 ## Phạm vi ưu tiên
 
 - Tự cập nhật trên Windows và macOS, từ chọn nguồn tải, kiểm tra tệp đến thay bản cài.
-- Lấy thực đơn từ file JSON trên Windows, bao gồm khả năng bỏ qua bước xác nhận.
+- Nhập profile JSON trên Windows, bao gồm khả năng bỏ qua bước xác nhận.
 - Hành động `run`, xử lý tham số và dữ liệu từ vùng chọn hoặc đường dẫn tệp.
 
-Chỉ lấy thực đơn từ nguồn bạn tin cậy. Kiểm tra lệnh và đối số trong JSON trước khi dùng, kể cả khi hộp thoại chỉ hiển thị một phần danh sách.
+Chỉ nhập profile từ nguồn bạn tin cậy. Kiểm tra lệnh và đối số trong JSON trước khi dùng, kể cả khi hộp thoại chỉ hiển thị một phần danh sách.

@@ -4,7 +4,7 @@ use crate::log_line;
 use crate::{
     actions, caps, card, config, context, crashlog, geometry, hook, install, island, layout,
     overlay, pin, profiles, renderer, spring, studio, submit_pro, subs, textops, theme, tray,
-    tutorial, update, usage, window_ops,
+    tutorial, update, window_ops,
 };
 
 use config::AppConfig;
@@ -126,19 +126,6 @@ fn apply_hook_config(cfg: &AppConfig) -> bool {
     theme::set_user_accent(theme::parse_hex(&cfg.accent_color))
 }
 
-/// Đóng bánh: các miếng còn lại mờ đi rất nhanh, miếng được chọn bay ra lâu hơn một chút.
-const FADE_S: f32 = 0.090;
-const SERVE_S: f32 = 0.200;
-/// Thời gian đặt đĩa xuống khi mở.
-const OPEN_S: f32 = 0.150;
-
-/// Một việc đã chạy từ bánh, nhớ cả thực đơn lúc đó vì chỉ số hành động riêng thuộc về nó.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Last {
-    Slice(Slot, usize),
-    Chip(Slot, subs::SubAction, usize),
-}
-
 struct App {
     hwnd: HWND,
     cfg: AppConfig,
@@ -163,11 +150,6 @@ struct App {
     selection: Option<std::sync::mpsc::Receiver<Option<String>>>,
     opened_at: Instant,
     close_from: (Instant, f32, f32),
-    /// Miếng vừa được chọn, đang bay ra khỏi đĩa.
-    served: Option<Slot>,
-    /// Việc vừa làm (phím 0 làm lại).
-    last: Option<Last>,
-    usage: usage::Usage,
     sticky: bool,
     taskbar_created: u32,
     /// Loại app của cửa sổ đích → cánh 6h đổi hành động (Nộp bài / Copy link / Format / Kính lúp).
@@ -235,9 +217,6 @@ impl App {
             selection: None,
             opened_at: Instant::now(),
             close_from: (Instant::now(), 1.0, 1.0),
-            served: None,
-            last: None,
-            usage: usage::Usage::load_from(&usage::path()),
             sticky: false,
             taskbar_created: 0,
             kind: context::AppKind::Other,
@@ -288,7 +267,7 @@ impl App {
     }
 
     fn refresh_text_sub(&mut self) {
-        self.text_sub = self.text_mode().label(self.cfg.is_vi()).to_string();
+        self.text_sub = format!("‹ {} ›", self.text_mode().label(self.cfg.is_vi()));
     }
 
     /// Nạp lại config.json nếu người dùng vừa sửa.
@@ -347,8 +326,6 @@ impl App {
         self.target_opacity = self.target.map(window_ops::opacity_percent).unwrap_or(100);
         self.refresh_pin_sub();
         self.refresh_text_sub();
-        // Studio có thể vừa xóa số đếm.
-        self.usage = usage::Usage::load_from(&usage::path());
         self.kind = self
             .target
             .map(context::detect)
@@ -365,20 +342,15 @@ impl App {
         self.smart_sub = match self.kind {
             context::AppKind::Explorer => actions::submit_preview(&self.cfg).unwrap_or_else(|| {
                 if vi {
-                    "Chưa nhập MSSV"
+                    "Chưa cài MSSV"
                 } else {
-                    "Add your ID"
+                    "Set ID first"
                 }
                 .to_string()
             }),
             context::AppKind::Browser => if vi { "Link tab này" } else { "This tab" }.to_string(),
             context::AppKind::Code => "Shift+Alt+F".to_string(),
-            context::AppKind::Other => if vi {
-                "Lấy mã màu"
-            } else {
-                "Pick a colour"
-            }
-            .to_string(),
+            context::AppKind::Other => "HEX · px".to_string(),
         };
 
         let mon = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
@@ -417,7 +389,13 @@ impl App {
 
         self.closing = false;
         self.sticky = false;
-        self.served = None;
+        let size = self.phys_size();
+        if let Some(renderer) = self.renderer.as_mut() {
+            let image = theme::glass_enabled()
+                .then(|| crate::capture::wheel_backdrop(cx - size / 2, cy - size / 2, size))
+                .flatten();
+            renderer.set_backdrop(image);
+        }
         self.opened_at = Instant::now();
         self.current = None;
         self.close_sub();
@@ -464,9 +442,9 @@ impl App {
         let vi = self.cfg.is_vi();
         let body = tutorial::hint(0, vi, self.trigger_name()).unwrap_or_default();
         let title = if vi {
-            "Thử cắt bánh nhé"
+            "Hướng dẫn PieWheel"
         } else {
-            "Let's try the pie"
+            "PieWheel tour"
         };
         actions::notify(self.hwnd.0 as isize, title, body, false);
     }
@@ -487,13 +465,13 @@ impl App {
             self.tutorial = None;
             let (title, body) = if vi {
                 (
-                    "Bạn dùng thạo rồi",
-                    "Muốn thêm món riêng cho từng ứng dụng, mở cài đặt, trang Thực đơn.",
+                    "Xong hướng dẫn 🎉",
+                    "Gắn hành động riêng / thay cánh chính (★) ở Studio → Profiles.",
                 )
             } else {
                 (
-                    "You've got it",
-                    "To add your own actions for each app, open settings, Menus page.",
+                    "Tour complete 🎉",
+                    "Add your own actions or replace petals (★) in Studio → Profiles.",
                 )
             };
             actions::notify(main, title, body.to_string(), false);
@@ -503,11 +481,11 @@ impl App {
         if matches!(ev, tutorial::Event::Cancelled | tutorial::Event::Ran) {
             let hint = tutorial::hint(next, vi, self.trigger_name()).unwrap_or_default();
             let body = if vi {
-                format!("Mở bánh lần nữa bằng {}. {hint}", self.trigger_name())
+                format!("Mở lại vòng tròn ({}) → {hint}", self.trigger_name())
             } else {
-                format!("Open the pie again with {}. {hint}", self.trigger_name())
+                format!("Open the wheel again ({}) → {hint}", self.trigger_name())
             };
-            let title = if vi { "Đúng rồi" } else { "That's it" };
+            let title = if vi { "Tốt lắm!" } else { "Nice!" };
             actions::notify(main, title, body, false);
         }
     }
@@ -528,6 +506,9 @@ impl App {
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
             SetTimer(self.hwnd, TIMER_IDLE_TRIM, IDLE_TRIM_MS, None);
+        }
+        if let Some(r) = self.renderer.as_mut() {
+            r.set_backdrop(None);
         }
         self.visible = false;
         self.closing = false;
@@ -553,65 +534,27 @@ impl App {
             hook::set_sticky();
             return;
         }
-        // Đang trỏ vào thẻ của vòng phụ → chạy hành động con.
+        // Đang trỏ vào chip của vòng phụ → chạy hành động con.
         let chip = self
             .sub_slot
             .zip(self.sub_current)
-            .and_then(|(slot, i)| Some((slot, self.sub_items.get(i)?.action)))
-            .filter(|_| number.is_none());
+            .and_then(|(_, i)| self.sub_items.get(i))
+            .map(|it| it.action);
         self.begin_close();
         self.tutorial_event(if chip.is_some() || chosen.is_some() {
             tutorial::Event::Ran
         } else {
             tutorial::Event::Cancelled
         });
-        self.close_sub();
-        if let Some((slot, action)) = chip {
-            self.eat(Last::Chip(slot, action, self.profile));
-            self.run_sub(action);
-        } else if let Some(slot) = chosen {
-            self.eat(Last::Slice(slot, self.profile));
-            self.run_slice(slot);
-        }
-    }
-
-    /// Nhớ việc vừa chọn: cho miếng bánh bay ra, cộng số lần dùng, để phím 0 làm lại.
-    fn eat(&mut self, what: Last) {
-        let (Last::Slice(slot, _) | Last::Chip(slot, _, _)) = what;
-        self.last = Some(what);
-        if !self.reduced_motion {
-            self.served = Some(slot);
-        }
-        self.usage.add(slot);
-        let now = self.usage.clone();
-        std::thread::spawn(move || {
-            let _ = now.save_to(&usage::path());
-        });
-    }
-
-    /// Phím 0 khi bánh đang mở: làm lại đúng việc vừa rồi với cửa sổ hiện tại.
-    fn repeat_last(&mut self) {
-        if !self.visible || self.closing {
+        if let Some(a) = chip.filter(|_| number.is_none()) {
+            self.close_sub();
+            self.run_sub(a);
             return;
         }
-        let Some(last) = self.last else {
-            return;
-        };
-        self.begin_close();
         self.close_sub();
-        self.eat(last);
-        let (Last::Slice(_, profile) | Last::Chip(_, _, profile)) = last;
-        let now = std::mem::replace(&mut self.profile, profile);
-        match last {
-            Last::Slice(slot, _) => self.run_slice(slot),
-            Last::Chip(_, action, _) => self.run_sub(action),
-        }
-        self.profile = now;
-    }
-
-    fn run_slice(&mut self, slot: Slot) {
+        let Some(slot) = chosen else { return };
         let main = self.hwnd.0 as isize;
-        // Miếng đã được thay bằng hành động riêng của thực đơn → chạy hành động đó.
+        // Cánh chính đã được thay bằng hành động riêng của profile → chạy hành động đó.
         if let Some((_, act)) = profiles::main_action(&self.cfg.profiles, self.profile, slot) {
             let act = act.clone();
             let t = self
@@ -843,7 +786,7 @@ impl App {
                     0,
                     subs::SubItem {
                         action: subs::SubAction::SelectedSearch,
-                        label: format!("{prefix} “{}”", text.chars().take(8).collect::<String>()),
+                        label: format!("{prefix} ‘{}’", text.chars().take(8).collect::<String>()),
                     },
                 );
             }
@@ -985,27 +928,19 @@ impl App {
         }
         self.center_hover.target = if self.current.is_none() { 1.0 } else { 0.0 };
         self.center_hover.step(dt);
-        let mut turn = 0.0;
-        let mut served = None;
-        let mut done = false;
         if self.closing {
             let (since, scale, opacity) = self.close_from;
-            let t = since.elapsed().as_secs_f32();
-            let fade = (t / FADE_S).min(1.0);
-            self.opacity.value = opacity * (1.0 - fade);
-            self.scale.value = scale + (0.94 - scale) * fade;
-            served = self.served.map(|s| (s, (t / SERVE_S).min(1.0)));
-            done = t >= if served.is_some() { SERVE_S } else { FADE_S };
+            let t = (since.elapsed().as_secs_f32() / 0.090).min(1.0);
+            self.opacity.value = opacity * (1.0 - t);
+            self.scale.value = scale + (0.9 - scale) * t;
         } else {
-            let t = (self.opened_at.elapsed().as_secs_f32() / OPEN_S).min(1.0);
+            let t = (self.opened_at.elapsed().as_secs_f32() / 0.120).min(1.0);
             let ease = 1.0 - (1.0 - t).powi(3);
             self.opacity.value = ease;
-            self.scale.value = 0.86 + 0.14 * ease;
-            turn = -9.0 * (1.0 - ease);
+            self.scale.value = 0.85 + 0.15 * ease;
         }
         if self.reduced_motion {
             self.scale.value = 1.0;
-            turn = 0.0;
             self.sub_open.snap_to(self.sub_open.target);
         } else {
             self.sub_open.step(dt);
@@ -1051,9 +986,13 @@ impl App {
             s => theme::slot_icon(s),
         });
         if self.current == Some(Slot::Island) {
-            subs[Slot::Island.index()] = Some(if vi { "Tìm tài liệu" } else { "Find files" });
+            subs[Slot::Island.index()] = Some(if vi {
+                "Tìm tài liệu"
+            } else {
+                "Find documents"
+            });
         }
-        subs[Slot::SnapLens.index()] = Some(if vi { "hoặc mã QR" } else { "or a QR code" });
+        subs[Slot::SnapLens.index()] = Some("OCR · QR");
         subs[Slot::Smart.index()] = Some(self.smart_sub.as_str());
         subs[Slot::TextTools.index()] = Some(self.text_sub.as_str());
         if has_target {
@@ -1082,34 +1021,33 @@ impl App {
                         Some(*slot) == self.current && t.elapsed().as_millis() >= 250
                     })
                     .map(|(slot, _)| {
-                        let name = labels[slot.index()];
-                        if vi {
-                            format!("Thả ra để chọn {name}")
-                        } else {
-                            format!("Let go to choose {name}")
-                        }
+                        format!(
+                            "{} · {}",
+                            labels[slot.index()],
+                            if vi {
+                                "Thả để chọn"
+                            } else {
+                                "Release to select"
+                            }
+                        )
                     })
             });
         let view = WheelView {
             reduced_motion: self.reduced_motion,
             order: self.cfg.wheel_order,
             scale: self.scale.value,
-            turn,
             opacity: self.opacity.value,
             hover: std::array::from_fn(|i| self.hover[i].value),
             center_hover: self.center_hover.value,
             labels,
             icons,
             chips: &chips,
-            chips_of: self.sub_slot,
             center_label: self.cfg.profiles.get(self.profile).map(|p| p.name.as_str()),
             chips_open: self.sub_open.value,
             sublabels: subs,
             pinned,
             available,
             hint: hint.as_deref(),
-            served,
-            ..Default::default()
         };
         let mut lost = false;
         if let Some(r) = self.renderer.as_mut() {
@@ -1125,7 +1063,7 @@ impl App {
                 return;
             }
         }
-        if done {
+        if self.closing && self.opacity.value < 0.03 {
             self.hide_now();
         }
     }
@@ -1169,9 +1107,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         hook::PW_NUMBER => {
             with_app(|a| {
-                if wparam.0 == hook::AGAIN {
-                    a.repeat_last();
-                } else if let Some(&i) = a.cfg.wheel_order.get(wparam.0) {
+                if let Some(&i) = a.cfg.wheel_order.get(wparam.0) {
                     a.release(Some(Slot::ALL[i]));
                 }
             });
@@ -1348,17 +1284,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         let position = position.map(|i| (i + 1).to_string()).unwrap_or_default();
                         let ready = island::prewarm(hwnd);
                         let label = match (ready, vi) {
-                            (true, true) => "Dynamic Island đã sẵn sàng tìm tài liệu.",
-                            (true, false) => "Dynamic Island is ready to search documents.",
-                            (false, true) => "Cần Dynamic Island 1.8.0 trở lên để tìm tài liệu.",
-                            (false, false) => {
-                                "Document search needs Dynamic Island 1.8.0 or later."
-                            }
+                            (true, true) => "Island đã nhận yêu cầu tìm kiếm.",
+                            (true, false) => "Island supports document search.",
+                            (false, true) => "Mở Dynamic Island v1.8.0 trở lên để kết nối.",
+                            (false, false) => "Start Dynamic Island v1.8.0 or later to connect.",
                         };
                         let wheel = if vi {
-                            "Miếng tìm tài liệu ở vị trí số"
+                            "Vị trí cánh Island (1–8)"
                         } else {
-                            "The document search slice is number"
+                            "Island sector (1–8)"
                         };
                         let msg = format!(
                             "PieWheel {}\n{}\n{}: {}\n{}",
@@ -1654,7 +1588,7 @@ fn on_update_result(hwnd: HWND, out: update::Outcome) {
                 actions::notify(
                     main,
                     &format!("PieWheel {tag}"),
-                    t("Đang tải bản mới", "Downloading the update"),
+                    t("Đang tải bản mới…", "Downloading update…"),
                     false,
                 );
                 update::spawn_download(main, rel, out.mode);
@@ -1669,8 +1603,8 @@ fn on_update_result(hwnd: HWND, out: update::Outcome) {
                     main,
                     &format!("PieWheel {tag}"),
                     t(
-                        "Đã có bản mới. Bấm phải biểu tượng PieWheel, chọn Kiểm tra bản mới.",
-                        "There's a new version. Right-click the PieWheel icon and choose Check for updates.",
+                        "Đã có bản mới — menu khay → Kiểm tra bản mới…",
+                        "Update available — tray menu → Check for updates…",
                     ),
                     false,
                 );
@@ -2004,12 +1938,12 @@ pub fn main() {
         let (title, body) = if vi {
             (
                 "Đã cài PieWheel",
-                "PieWheel nằm ở góc phải thanh tác vụ. Giữ CapsLock để mở bánh, mở lại PieWheel để vào cài đặt.",
+                "PieWheel chạy ở khay hệ thống. Giữ CapsLock để mở vòng tròn; mở lại app để vào Studio.",
             )
         } else {
             (
                 "PieWheel installed",
-                "PieWheel lives next to the clock. Hold CapsLock to open the pie, launch PieWheel again for settings.",
+                "PieWheel runs in the tray. Hold CapsLock to open the wheel; launch it again for Studio.",
             )
         };
         actions::notify(hwnd.0 as isize, title, body.to_string(), false);
