@@ -337,19 +337,22 @@ pub fn validate_fields(list: &[Profile], vi: bool) -> Result<(), (usize, Invalid
             return Err((
                 i,
                 InvalidField::Name,
-                t("Profile chưa có tên", "Profile needs a name"),
+                t("Thực đơn chưa có tên", "This menu needs a name"),
             ));
         }
         for (j, a) in p.actions.iter().enumerate().filter(|(_, a)| !blank(a)) {
             let row = j + 1;
             let err = if a.label.trim().is_empty() {
-                Some((InvalidField::Label(j), t("thiếu tên nút", "missing label")))
+                Some((InvalidField::Label(j), t("thiếu tên món", "no name")))
             } else if a.value.trim().is_empty() {
-                Some((InvalidField::Value(j), t("thiếu giá trị", "missing value")))
+                Some((
+                    InvalidField::Value(j),
+                    t("chưa có nội dung", "nothing to run"),
+                ))
             } else if slot_of(&a.slot).is_none() {
                 Some((
                     InvalidField::Slot(j),
-                    t("cánh không hợp lệ", "invalid slot"),
+                    t("miếng không hợp lệ", "invalid slice"),
                 ))
             } else if !KINDS.contains(&a.kind.as_str()) {
                 Some((
@@ -562,28 +565,28 @@ pub fn import_warning(profiles: &[Profile], vi: bool) -> Option<String> {
         return None;
     }
     let mut text = if vi {
-        "Các hành động sau có thể chạy chương trình, mở tệp hoặc liên kết ngoài web:"
+        "Những món này chạy chương trình, mở file hoặc mở link không phải trang web:"
     } else {
-        "These actions can run programs, open files or launch non-web links:"
+        "These items run programs, open files or open links that are not web pages:"
     }
     .to_string();
     // Không để nhãn chứa ký tự xuống dòng hoặc NUL che phần cảnh báo.
     let line = |s: &str| s.replace(char::is_control, " ");
     for (label, value) in actions.iter().take(5) {
-        text.push_str(&format!("\n• {} — {}", line(label), line(value)));
+        text.push_str(&format!("\n{}: {}", line(label), line(value)));
     }
     if actions.len() > 5 {
         let more = actions.len() - 5;
         if vi {
-            text.push_str(&format!("\n… và {more} hành động khác"));
+            text.push_str(&format!("\nvà {more} món khác"));
         } else {
-            text.push_str(&format!("\n… and {more} more"));
+            text.push_str(&format!("\nand {more} more"));
         }
     }
     text.push_str(if vi {
-        "\n\nBạn có tin nguồn này và muốn nhập profile không?"
+        "\n\nBạn tin người gửi và muốn lấy thực đơn này chứ?"
     } else {
-        "\n\nDo you trust the source and want to import these profiles?"
+        "\n\nDo you trust the sender and want these menus?"
     });
     Some(text)
 }
@@ -592,18 +595,18 @@ pub fn import_warning(profiles: &[Profile], vi: bool) -> Option<String> {
 pub fn import(path: &Path) -> Result<Vec<Profile>, String> {
     let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
     if meta.len() > 1_048_576 {
-        return Err("File quá lớn (> 1 MB)".into());
+        return Err("File quá lớn, tối đa 1 MB".into());
     }
     let s = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let list: Vec<Profile> = serde_json::from_str::<Vec<Profile>>(&s)
         .or_else(|_| serde_json::from_str::<Profile>(&s).map(|p| vec![p]))
-        .map_err(|_| "Không phải file profile PieWheel hợp lệ".to_string())?;
+        .map_err(|_| "Đây không phải file thực đơn của PieWheel".to_string())?;
     let list: Vec<Profile> = list
         .into_iter()
         .filter(|p| !p.name.trim().is_empty())
         .collect();
     if list.is_empty() {
-        return Err("File không có profile nào".into());
+        return Err("File này không có thực đơn nào".into());
     }
     Ok(list)
 }
@@ -638,10 +641,19 @@ mod tests {
         assert_eq!(actions.len(), 6);
         assert_eq!(actions[0], ("App".into(), "demo.exe".into()));
         assert_eq!(actions[1], ("Doc".into(), "demo.pdf".into()));
-        for (vi, suffix) in [(true, "và 1 hành động khác"), (false, "and 1 more")] {
+        for (vi, suffix) in [(true, "và 1 món khác"), (false, "and 1 more")] {
             let warning = import_warning(&list, vi).unwrap();
-            assert_eq!(warning.matches("\n• ").count(), 5);
-            assert!(warning.contains("Local link — custom:demo"));
+            assert_eq!(
+                warning
+                    .trim_end()
+                    .split("\n\n")
+                    .next()
+                    .unwrap()
+                    .lines()
+                    .count(),
+                7
+            );
+            assert!(warning.contains("Local link: custom:demo"));
             assert!(!warning.contains("Hidden"));
             assert!(warning.contains(suffix));
         }
@@ -887,7 +899,7 @@ mod tests {
             validate_fields(&p, false).unwrap_err().1,
             InvalidField::Label(2)
         );
-        assert!(validate(&p, true).unwrap_err().1.contains("thiếu tên nút"));
+        assert!(validate(&p, true).unwrap_err().1.contains("thiếu tên món"));
         p[2].actions.pop();
         p[2].name = "  ".into();
         assert_eq!(validate(&p, true).unwrap_err().0, 2);

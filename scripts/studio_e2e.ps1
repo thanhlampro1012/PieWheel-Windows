@@ -70,7 +70,15 @@ function Key($hwnd, $vk) {
     Start-Sleep -Milliseconds 250
 }
 $ROW_Y = { param($i) 245 + $i * 34 }                  # tam hang hanh dong i
-function KindRow($i) { Click 385 (& $ROW_Y $i) }
+function Sec($i, [switch]$Down, [switch]$Up) {          # mieng banh o vi tri i (0 = 12h)
+    $a = $i * [Math]::PI / 4
+    Click (198 + 100 * [Math]::Sin($a)) (292 - 100 * [Math]::Cos($a)) -Down:$Down -Up:$Up
+}
+function MoveTo($x, $y) {
+    $lp = [IntPtr](([int]($y * $k) -shl 16) -bor [int]($x * $k))
+    [S]::SendMessage($h, 0x0200, [IntPtr]::Zero, $lp) | Out-Null
+}
+function KindRow($i) { Click 400 (& $ROW_Y $i) }
 function PickRow($i) { Click 680 (& $ROW_Y $i) }
 function Save { [S]::SendMessage($h, 0x0111, [IntPtr]1, [IntPtr]::Zero) | Out-Null }
 function Alive { [S]::IsWindowVisible($h) }
@@ -129,18 +137,18 @@ Click 612 72                                          # tab Bo cuc
 Shot "9_wheel.png"
 $configPath = Join-Path $Dir 'PieWheel\config.json'
 $beforeCancel = (Get-FileHash -LiteralPath $configPath).Hash
-Click 513 376 -Down
+Sec 3 -Down
 Key $h 0x1B
 Click 648 512 -Up
 Check ((Alive) -and $beforeCancel -eq (Get-FileHash -LiteralPath $configPath).Hash) "Huy keo roi tha tren Luu khong doi config"
-Click 513 376
+Sec 3
 Key $h 0x1B
 Check (Alive) "Esc huy chon canh, giu Studio mo"
-Click 513 376                                         # hai lan bam doi 4 va 5
-Click 360 412
+Sec 3                                         # hai lan bam doi 4 va 5
+Sec 4
 Shot "9a_swap.png"
 Click 276 72
-Click 325 (& $ROW_Y 0)                                # 6h o vi tri 5 -> vi tri 6 (history)
+Click 344 (& $ROW_Y 0)                                # 6h o vi tri 5 -> vi tri 6 (history)
 Click 612 72
 Click 70 512                                          # dat lai thu tu
 Shot "9b_reset.png"
@@ -149,9 +157,11 @@ Key $h 0x20
 Key $h 0x27
 Key $h 0x0D                                          # ban phim doi 1 va 2
 Shot "9c_keyboard.png"
-Click 360 164 -Down                                   # keo canh 1 sang 3
-Click 576 288 -Up
-Click 360 461                                         # bat vay chuot phai
+Sec 0 -Down                                   # keo canh 1 sang 3
+MoveTo 250 250
+Shot "9d_dragging.png"
+Sec 2 -Up
+Click 540 437                                         # bat vay chuot phai
 Shot "10_reordered.png"
 Save
 $p.WaitForExit(5000) | Out-Null

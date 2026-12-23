@@ -12,9 +12,10 @@ use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, DeleteObject, EndPaint, GetDC, GetMonitorInfoW, InvalidateRect, MonitorFromPoint,
-    ReleaseDC, DT_CENTER, DT_EDITCONTROL, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
-    DT_WORDBREAK, HDC, HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
+    BeginPaint, BitBlt, DeleteObject, EndPaint, GetDC, GetMonitorInfoW, InvalidateRect,
+    MonitorFromPoint, ReleaseDC, DT_CENTER, DT_EDITCONTROL, DT_END_ELLIPSIS, DT_NOPREFIX,
+    DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, HDC, HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    PAINTSTRUCT, SRCCOPY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -81,6 +82,7 @@ struct Card {
     k: f32,
     font: HFONT,
     font_bold: HFONT,
+    font_icon: HFONT,
     body: RECT,
     buttons: Vec<(Btn, RECT)>,
     hover: Option<Btn>,
@@ -97,6 +99,7 @@ impl Drop for Card {
         unsafe {
             let _ = DeleteObject(self.font);
             let _ = DeleteObject(self.font_bold);
+            let _ = DeleteObject(self.font_icon);
         }
     }
 }
@@ -107,9 +110,11 @@ thread_local! {
         const { RefCell::new(std::collections::VecDeque::new()) };
 }
 
-/// Bỏ đuôi "· đã copy" khỏi tiêu đề (trong lịch sử chưa copy lại).
+/// Bỏ đuôi ", đã chép" khỏi tiêu đề (trong lịch sử chưa copy lại).
 fn plain_title(t: &str) -> String {
-    t.replace(" · đã copy", "").replace(" · copied", "")
+    let t = t.replace(", đã chép", "").replace(", copied", "");
+    t.replace("Đã chép chữ", "Chữ")
+        .replace("Text copied", "Text")
 }
 
 /// Thêm vào đầu lịch sử (bỏ bản trùng chữ, giữ tối đa `HISTORY_MAX`).
@@ -123,15 +128,15 @@ pub fn history_len() -> usize {
     HISTORY.with(|h| h.borrow().len())
 }
 
-/// Thẻ xem lại kết quả SnapLens gần nhất (◀ ▶ để duyệt, Copy để copy lại).
+/// Thẻ xem lại kết quả SnapLens gần nhất (hai nút mũi tên để lật, Chép để chép lại).
 pub fn show_history(at: (i32, i32), vi: bool) {
     if history_len() == 0 {
         let data = CardData {
-            title: if vi { "Lịch sử SnapLens" } else { "SnapLens history" }.into(),
+            title: if vi { "Chữ đã đọc" } else { "Text read" }.into(),
             text: if vi {
-                "Chưa có kết quả nào. Khoanh vùng bằng cánh 2h để OCR / đọc QR — 10 kết quả gần nhất sẽ hiện ở đây (chỉ lưu trong RAM)."
+                "Chưa có gì ở đây. Chọn miếng Soi chữ, khoanh một vùng, 10 lần gần nhất sẽ nằm trong thẻ này. Tắt PieWheel là mất."
             } else {
-                "Nothing yet. Use the 2 o'clock petal to OCR / read a QR code — the last 10 results show up here (kept in memory only)."
+                "Nothing yet. Pick the Read slice and drag a box; the last 10 results stay here until you quit PieWheel."
             }
             .into(),
             at,
@@ -156,8 +161,8 @@ fn show_entry(i: usize, at: (i32, i32), vi: bool) {
     };
     let data = CardData {
         title: format!(
-            "{} {}/{n} · {}",
-            if vi { "Lịch sử" } else { "History" },
+            "{} {}/{n}: {}",
+            if vi { "Đã đọc" } else { "Read" },
             i + 1,
             e.title
         ),
@@ -190,17 +195,18 @@ fn with_card<R>(f: impl FnOnce(&mut Card) -> R) -> Option<R> {
 
 fn btn_label(b: Btn, vi: bool, table_fmt: u8) -> &'static str {
     match (b, vi) {
-        (Btn::Older, _) => "◀",
-        (Btn::Newer, _) => "▶",
+        (Btn::Older, _) => "\u{E76B}",
+        (Btn::Newer, _) => "\u{E76C}",
         (Btn::Search, true) => "Tìm tài liệu",
         (Btn::Search, false) => "Find docs",
-        (Btn::Copy, _) => "Copy",
+        (Btn::Copy, true) => "Chép",
+        (Btn::Copy, false) => "Copy",
         (Btn::Pin, true) => "Ghim ảnh",
         (Btn::Pin, false) => "Pin image",
         (Btn::Table, true) if table_fmt == 1 => "Bảng CSV",
-        (Btn::Table, false) if table_fmt == 1 => "CSV",
-        (Btn::Table, true) => "Bảng MD",
-        (Btn::Table, false) => "Markdown",
+        (Btn::Table, false) if table_fmt == 1 => "As CSV",
+        (Btn::Table, true) => "Lấy bảng",
+        (Btn::Table, false) => "Get table",
         (Btn::Open, true) => "Mở link",
         (Btn::Open, false) => "Open link",
         (Btn::Translate, true) => "Dịch",
@@ -225,14 +231,14 @@ impl Card {
     }
 
     fn paint(&self, dc: HDC, client: RECT) {
-        gdi::fill(dc, client, theme::BG);
+        gdi::fill(dc, client, theme::paper());
         let pad = self.px(14.0);
         gdi::text(
             dc,
             &self.data.title,
             gdi::rect(pad, pad - 2, client.right - pad, pad + self.px(18.0)),
             self.font_bold,
-            theme::FG_MUTED,
+            theme::muted(),
             DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
         );
         let mut body = self.body;
@@ -240,7 +246,7 @@ impl Card {
             let s = self.px(36.0);
             let sw = gdi::rect(body.left, body.top + 2, body.left + s, body.top + 2 + s);
             let c = Rgba::hex(((r as u32) << 16) | ((g as u32) << 8) | b as u32, 1.0);
-            gdi::round_rect(dc, sw, self.px(8.0), Some(c), theme::BORDER, 1);
+            gdi::round_rect(dc, sw, self.px(16.0), Some(c), theme::line(), 1);
             body.left += s + self.px(12.0);
         }
         gdi::text(
@@ -248,7 +254,7 @@ impl Card {
             &preview(&self.data.text),
             body,
             self.font,
-            theme::FG,
+            theme::ink(),
             DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX,
         );
         let n = history_len();
@@ -259,20 +265,24 @@ impl Card {
                 _ => true,
             };
             let hot = enabled && self.hover == Some(*b);
-            let fill = if hot { theme::BORDER } else { theme::CARD };
-            gdi::round_rect(dc, *r, self.px(8.0), Some(fill), theme::BORDER, 1);
+            let fill = if hot { theme::hover() } else { theme::card() };
+            gdi::round_rect(dc, *r, self.px(16.0), Some(fill), theme::line(), 1);
             let fg = if !enabled {
-                theme::BORDER
-            } else if *b == Btn::Close {
-                theme::FG
+                theme::line()
+            } else if hot || *b == Btn::Close {
+                theme::ink()
             } else {
-                theme::accent()
+                theme::enamel_ink()
             };
             gdi::text(
                 dc,
                 btn_label(*b, self.vi, self.table_fmt),
                 *r,
-                self.font,
+                if matches!(b, Btn::Older | Btn::Newer) {
+                    self.font_icon
+                } else {
+                    self.font
+                },
                 fg,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
             );
@@ -312,11 +322,11 @@ fn close() {
 
 /// Bảng → (tiêu đề, nội dung) theo định dạng 1 = Markdown, 2 = CSV.
 fn table_text(t: &[Vec<String>], fmt: u8, vi: bool) -> (String, String) {
-    let copied = if vi { "đã copy" } else { "copied" };
+    let copied = if vi { "đã chép" } else { "copied" };
     if fmt == 2 {
-        (format!("CSV · {copied}"), table::to_csv(t))
+        (format!("CSV, {copied}"), table::to_csv(t))
     } else {
-        (format!("Markdown · {copied}"), table::to_markdown(t))
+        (format!("Markdown, {copied}"), table::to_markdown(t))
     }
 }
 
@@ -341,7 +351,7 @@ fn click(b: Btn) {
     if b == Btn::Copy {
         with_card(|c| {
             clipboard::write_text(&c.data.text);
-            let copied = if c.vi { " · đã copy" } else { " · copied" };
+            let copied = if c.vi { ", đã chép" } else { ", copied" };
             if !c.data.title.ends_with(copied) {
                 c.data.title.push_str(copied);
             }
@@ -431,7 +441,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let dc = BeginPaint(hwnd, &mut ps);
             let mut client = RECT::default();
             let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut client);
-            with_card(|c| c.paint(dc, client));
+            // Vẽ vào bộ đệm để không nháy và để góc bo được mịn.
+            with_card(|c| {
+                let Some(b) = crate::capture::Dib::new(client.right, client.bottom) else {
+                    return c.paint(dc, client);
+                };
+                c.paint(b.dc(), client);
+                let _ = BitBlt(dc, 0, 0, b.w, b.h, b.dc(), 0, 0, SRCCOPY);
+            });
             let _ = EndPaint(hwnd, &ps);
             return LRESULT(0);
         }
@@ -516,6 +533,7 @@ pub fn show(data: CardData, vi: bool) {
 }
 
 fn show_inner(data: CardData, vi: bool, nav: Option<usize>) {
+    theme::sync_dark();
     close();
     let at = POINT {
         x: data.at.0,
@@ -532,6 +550,7 @@ fn show_inner(data: CardData, vi: bool, nav: Option<usize>) {
     let px = |v: f32| (v * k).round() as i32;
     let font = gdi::font(px(14.0), false);
     let font_bold = gdi::font(px(13.0), true);
+    let font_icon = gdi::icon_font(px(11.0));
 
     // Bố cục: tiêu đề · nội dung (tự xuống dòng, tối đa ~300 DIP) · hàng nút.
     let width = if data.swatch.is_some() {
@@ -664,6 +683,7 @@ fn show_inner(data: CardData, vi: bool, nav: Option<usize>) {
             Err(_) => {
                 let _ = DeleteObject(font);
                 let _ = DeleteObject(font_bold);
+                let _ = DeleteObject(font_icon);
                 return;
             }
         }
@@ -677,7 +697,7 @@ fn show_inner(data: CardData, vi: bool, nav: Option<usize>) {
             &corner as *const _ as *const _,
             std::mem::size_of_val(&corner) as u32,
         );
-        let border = gdi::colorref(theme::BORDER);
+        let border = gdi::colorref(theme::enamel());
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_BORDER_COLOR,
@@ -693,6 +713,7 @@ fn show_inner(data: CardData, vi: bool, nav: Option<usize>) {
             k,
             font,
             font_bold,
+            font_icon,
             body,
             buttons,
             hover: None,
@@ -702,6 +723,10 @@ fn show_inner(data: CardData, vi: bool, nav: Option<usize>) {
             nav,
         })
     });
+    // Test chỉ cần bố cục, không hiện cửa sổ lên máy đang dùng.
+    if cfg!(test) {
+        return;
+    }
     unsafe {
         SetTimer(hwnd, TIMER_AUTO_CLOSE, AUTO_CLOSE_MS, None);
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -733,8 +758,57 @@ mod tests {
         assert_eq!(h.len(), HISTORY_MAX);
         assert_eq!(h[0].text, "5");
         assert_eq!(h.iter().filter(|x| x.text == "5").count(), 1);
-        assert_eq!(plain_title("Mã QR · đã copy"), "Mã QR");
-        assert_eq!(plain_title("Text · copied · 3 lines"), "Text · 3 lines");
+        assert_eq!(plain_title("Mã QR, đã chép"), "Mã QR");
+        assert_eq!(plain_title("Text copied, 3 lines"), "Text, 3 lines");
+    }
+
+    /// Vẽ thẻ ra ảnh để xem: `OV_SHOTS=<thư mục> cargo test card_shots -- --ignored`.
+    #[test]
+    #[ignore]
+    fn card_shots() {
+        let dir = std::path::PathBuf::from(std::env::var("OV_SHOTS").unwrap());
+        crate::pie::register_gdi_fonts();
+        let data = |title: &str, text: &str| CardData {
+            title: title.into(),
+            text: text.into(),
+            at: (100, 100),
+            swatch: None,
+            url: false,
+            translate: false,
+            pin: None,
+            table: None,
+            remember: false,
+        };
+        let shoot = |d: CardData, name: &str, nav| {
+            show_inner(d, true, nav);
+            with_card(|c| {
+                let mut r = RECT::default();
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(c.hwnd, &mut r);
+                }
+                let b = crate::capture::Dib::new(r.right, r.bottom).unwrap();
+                c.hover = c.buttons.first().map(|b| b.0);
+                c.paint(b.dc(), r);
+                crate::pie::shots::save(&b, &dir.join(name));
+            });
+            close();
+        };
+        let mut d = data(
+            "Đã chép chữ, 3 dòng",
+            "Định luật II Newton: gia tốc của một vật tỉ lệ thuận với lực tác dụng\nvà tỉ lệ nghịch với khối lượng của vật.\nF = m.a",
+        );
+        d.translate = true;
+        d.table = Some(vec![vec!["a".into(), "b".into()]]);
+        shoot(d, "card-text.bmp", None);
+        let mut d = data("Đã chép mã màu", "#D1495B\nrgb(209, 73, 91)");
+        d.swatch = Some((209, 73, 91));
+        shoot(d, "card-color.bmp", None);
+        let mut d = data(
+            "Lịch sử 1/3: Mã QR",
+            "https://example.org/tai-lieu/chuong-3",
+        );
+        d.url = true;
+        shoot(d, "card-history.bmp", Some(0));
     }
 
     #[test]

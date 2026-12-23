@@ -135,9 +135,9 @@ pub fn file_dialog(owner: HWND, save: bool, title: &str) -> Option<std::path::Pa
 /// Xuất profile hiện có ra file `.json` để sao lưu / chia sẻ.
 pub fn export_profiles(owner: HWND, vi: bool) {
     let title = if vi {
-        "Xuất profiles"
+        "Lưu thực đơn ra file"
     } else {
-        "Export profiles"
+        "Save menus to a file"
     };
     let Some(path) = file_dialog(owner, true, title) else {
         return;
@@ -156,9 +156,9 @@ pub fn confirm_import(list: &[crate::profiles::Profile], vi: bool) -> bool {
 /// Nhập profile từ file `.json` (thay danh sách hiện tại). `true` = đã đổi cấu hình.
 pub fn import_profiles(owner: HWND, vi: bool) -> bool {
     let title = if vi {
-        "Nhập profiles"
+        "Lấy thực đơn từ file"
     } else {
-        "Import profiles"
+        "Load menus from a file"
     };
     let Some(path) = file_dialog(owner, false, title) else {
         return false;
@@ -241,7 +241,7 @@ pub fn add(hwnd: HWND) {
     d.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     d.uCallbackMessage = WM_TRAY;
     d.hIcon = icon();
-    copy_wide(&mut d.szTip, "PieWheel — Giữ CapsLock để mở");
+    copy_wide(&mut d.szTip, "PieWheel");
     unsafe {
         let _ = Shell_NotifyIconW(NIM_ADD, &d);
     }
@@ -271,34 +271,34 @@ pub fn show_menu(hwnd: HWND, vi: bool) -> usize {
         );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let studio = if vi {
-            w!("Studio — cài đặt…")
+            w!("Cài đặt")
         } else {
-            w!("Studio — settings…")
+            w!("Settings")
         };
         let _ = AppendMenuW(menu, MF_STRING, CMD_STUDIO, studio);
         let tour = if vi {
-            w!("Hướng dẫn sử dụng")
+            w!("Tập dùng từ đầu")
         } else {
-            w!("Quick tour")
+            w!("Show me the basics")
         };
         let _ = AppendMenuW(menu, MF_STRING, CMD_TUTORIAL, tour);
         let cfg_label = if vi {
-            w!("Mở config.json")
+            w!("Mở file config.json")
         } else {
-            w!("Open config.json")
+            w!("Open the config.json file")
         };
         let _ = AppendMenuW(menu, MF_STRING, CMD_CONFIG, cfg_label);
         let log_label = if vi {
-            w!("Nhật ký nộp bài")
+            w!("Bài đã nộp")
         } else {
-            w!("Submission log")
+            w!("Handed in")
         };
         let _ = AppendMenuW(menu, MF_STRING, CMD_LOG, log_label);
         let has_dir = crate::submit_pro::last_folder(&crate::submit_pro::log_path()).is_some();
         let dir_label = if vi {
-            w!("Mở thư mục _DaNop (lần nộp gần nhất)")
+            w!("Mở thư mục bài cũ")
         } else {
-            w!("Open _DaNop folder (last submit)")
+            w!("Open the old files folder")
         };
         let flags = if has_dir {
             MF_STRING
@@ -307,24 +307,24 @@ pub fn show_menu(hwnd: HWND, vi: bool) -> usize {
         };
         let _ = AppendMenuW(menu, flags, CMD_SUBMITTED, dir_label);
         let (ex, im) = if vi {
-            (w!("Xuất profiles…"), w!("Nhập profiles…"))
+            (w!("Lưu thực đơn ra file…"), w!("Lấy thực đơn từ file…"))
         } else {
-            (w!("Export profiles…"), w!("Import profiles…"))
+            (w!("Save menus to a file…"), w!("Load menus from a file…"))
         };
         let _ = AppendMenuW(menu, MF_STRING, CMD_EXPORT, ex);
         let _ = AppendMenuW(menu, MF_STRING, CMD_IMPORT, im);
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let (up, applog) = if vi {
-            (w!("Kiểm tra bản mới…"), w!("Nhật ký PieWheel (báo lỗi)"))
+            (w!("Kiểm tra bản mới"), w!("Nhật ký lỗi"))
         } else {
-            (w!("Check for updates…"), w!("PieWheel log (bug reports)"))
+            (w!("Check for updates"), w!("Error log"))
         };
         let _ = AppendMenuW(menu, MF_STRING, CMD_UPDATE, up);
         if !crate::install::is_installed_copy() {
             let inst = if vi {
-                w!("Cài đặt vào máy…")
+                w!("Cài vào máy này")
             } else {
-                w!("Install on this PC…")
+                w!("Install on this PC")
             };
             let _ = AppendMenuW(menu, MF_STRING, CMD_INSTALL, inst);
         }
@@ -333,9 +333,9 @@ pub fn show_menu(hwnd: HWND, vi: bool) -> usize {
             MF_STRING,
             CMD_ABOUT,
             if vi {
-                w!("Giới thiệu và kết nối Island")
+                w!("Về PieWheel")
             } else {
-                w!("About and Island connection")
+                w!("About PieWheel")
             },
         );
         let _ = AppendMenuW(menu, MF_STRING, CMD_APPLOG, applog);

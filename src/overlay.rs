@@ -14,8 +14,9 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreatePen, DeleteObject, EndPaint, ExcludeClipRect, GetMonitorInfoW,
     InvalidateRect, LineTo, MonitorFromPoint, MoveToEx, RestoreDC, SaveDC, SelectObject,
-    SetStretchBltMode, StretchBlt, COLORONCOLOR, DT_CENTER, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
-    DT_VCENTER, HDC, HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, PS_SOLID, SRCCOPY,
+    SetStretchBltMode, SetViewportOrgEx, StretchBlt, COLORONCOLOR, DT_CENTER, DT_NOPREFIX,
+    DT_RIGHT, DT_SINGLELINE, DT_VCENTER, HDC, HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    PAINTSTRUCT, PS_SOLID, SRCCOPY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -109,11 +110,11 @@ fn norm_rect(a: (i32, i32), b: (i32, i32)) -> RECT {
     gdi::rect(a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1))
 }
 
-/// Chữ đo thước: `120 × 45 px · 128 px`.
+/// Chữ đo thước: `120 × 45 px (128 px)`.
 pub fn ruler_label(a: (i32, i32), b: (i32, i32)) -> String {
     let (dx, dy) = ((b.0 - a.0).abs(), (b.1 - a.1).abs());
     let d = ((dx * dx + dy * dy) as f32).sqrt().round() as i32;
-    format!("{dx} × {dy} px · {d} px")
+    format!("{dx} × {dy} px ({d} px)")
 }
 
 pub fn hex_of(r: u8, g: u8, b: u8) -> String {
@@ -182,15 +183,17 @@ impl Overlay {
         }
     }
 
-    fn pill(&self, dc: HDC, r: RECT, s: &str, bold: bool) {
-        gdi::round_rect(dc, r, self.px(12.0), Some(theme::BG), theme::BORDER, 1);
-        let f = if bold { self.font_bold } else { self.font };
+    /// Nhãn men màu viền trắng: đọc được trên mọi thứ đang có trên màn hình.
+    fn tag(&self, dc: HDC, r: RECT, s: &str) {
+        let white = theme::ON_ENAMEL;
+        let d = self.px(18.0);
+        gdi::round_rect(dc, r, d, Some(theme::enamel()), white, self.px(1.5).max(1));
         gdi::text(
             dc,
             s,
             r,
-            f,
-            theme::FG,
+            self.font_bold,
+            white,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         );
     }
@@ -220,19 +223,16 @@ impl Overlay {
                                 SRCCOPY,
                             );
                             let bw = self.px(1.5).max(1);
-                            gdi::round_rect(dc, gdi::inflate(s, bw), 0, None, theme::accent(), bw);
+                            gdi::round_rect(dc, gdi::inflate(s, bw), 0, None, theme::ON_ENAMEL, bw);
+                            let out = gdi::inflate(s, bw * 2);
+                            gdi::round_rect(dc, out, 0, None, theme::enamel(), bw);
                             let label = format!("{} × {}", s.right - s.left, s.bottom - s.top);
                             let (lw, lh) = (self.px(92.0), self.px(24.0));
                             let mut ly = s.bottom + self.px(8.0);
                             if ly + lh > self.monitor.bottom {
                                 ly = s.top - self.px(8.0) - lh;
                             }
-                            self.pill(
-                                dc,
-                                gdi::rect(s.left, ly, s.left + lw, ly + lh),
-                                &label,
-                                false,
-                            );
+                            self.tag(dc, gdi::rect(s.left, ly, s.left + lw, ly + lh), &label);
                         }
                         None => {
                             let _ = BitBlt(dc, rp.left, rp.top, w, h, bg, rp.left, rp.top, SRCCOPY);
@@ -247,48 +247,46 @@ impl Overlay {
             }
         }
         let hint = match (self.mode, self.vi) {
-            (Mode::Lens, true) => "Kéo để khoanh vùng chữ / mã QR  ·  Esc để hủy",
-            (Mode::Lens, false) => "Drag to select text / QR code  ·  Esc to cancel",
-            (Mode::Pick, true) => "Click: copy màu  ·  Kéo: đo px  ·  ← ↑ → ↓ dịch 1 px  ·  Esc",
+            (Mode::Lens, true) => "Kéo để khoanh chữ, bảng hoặc mã QR. Esc để thôi.",
+            (Mode::Lens, false) => "Drag around text, a table or a QR code. Esc to stop.",
+            (Mode::Pick, true) => "Bấm để chép màu, kéo để đo, phím mũi tên để nhích. Esc để thôi.",
             (Mode::Pick, false) => {
-                "Click: copy color  ·  Drag: measure px  ·  Arrows: 1 px  ·  Esc"
+                "Click to copy a colour, drag to measure, arrows to nudge. Esc to stop."
             }
         };
-        self.pill(dc, self.hint, hint, false);
+        self.tag(dc, self.hint, hint);
     }
 
     fn paint_ruler(&self, dc: HDC) {
         let Some((a, b)) = self.ruler else { return };
         unsafe {
-            let pen = CreatePen(
-                PS_SOLID,
-                self.px(1.5).max(1),
-                gdi::colorref(theme::accent()),
-            );
-            let old = SelectObject(dc, pen);
-            let _ = MoveToEx(dc, a.0, a.1, None);
-            let _ = LineTo(dc, b.0, b.1);
-            SelectObject(dc, old);
-            let _ = DeleteObject(pen);
+            // Viền trắng ở dưới để thước không chìm vào nền cùng màu.
+            for (w, c) in [
+                (self.px(4.0).max(3), theme::ON_ENAMEL),
+                (self.px(2.0).max(1), theme::enamel()),
+            ] {
+                let pen = CreatePen(PS_SOLID, w, gdi::colorref(c));
+                let old = SelectObject(dc, pen);
+                let _ = MoveToEx(dc, a.0, a.1, None);
+                let _ = LineTo(dc, b.0, b.1);
+                SelectObject(dc, old);
+                let _ = DeleteObject(pen);
+            }
         }
-        let dot = self.px(3.0).max(2);
+        let dot = self.px(5.0).max(3);
         for p in [a, b] {
             gdi::round_rect(
                 dc,
                 gdi::rect(p.0 - dot, p.1 - dot, p.0 + dot + 1, p.1 + dot + 1),
                 dot * 2,
-                Some(theme::accent()),
-                theme::FG,
+                Some(theme::enamel()),
+                theme::ON_ENAMEL,
                 1,
             );
         }
         let mut label = ruler_label(a, b);
         if self.ruler_copied {
-            label.push_str(if self.vi {
-                " · đã copy"
-            } else {
-                " · copied"
-            });
+            label.push_str(if self.vi { ", đã chép" } else { ", copied" });
         }
         let (lw, lh) = (
             self.px(if self.ruler_copied { 230.0 } else { 160.0 }),
@@ -296,7 +294,7 @@ impl Overlay {
         );
         let mx = (a.0 + b.0) / 2 - lw / 2;
         let my = (a.1 + b.1) / 2 + self.px(10.0);
-        self.pill(dc, gdi::rect(mx, my, mx + lw, my + lh), &label, false);
+        self.tag(dc, gdi::rect(mx, my, mx + lw, my + lh), &label);
     }
 
     fn paint_loupe(&self, dc: HDC) {
@@ -336,14 +334,14 @@ impl Overlay {
             gdi::rect(r.left, r.top, r.right, r.top + size),
             0,
             None,
-            theme::BORDER,
+            theme::line(),
             1,
         );
 
         // Bảng thông tin: ô màu + HEX + RGB + toạ độ.
         let panel = gdi::rect(r.left, r.top + size, r.right, r.bottom);
-        gdi::fill(dc, panel, theme::BG);
-        gdi::round_rect(dc, panel, 0, None, theme::BORDER, 1);
+        gdi::fill(dc, panel, theme::paper());
+        gdi::round_rect(dc, panel, 0, None, theme::line(), 1);
         let Some((cr, cg, cb)) = self.shot.dib.pixel(self.cur.0, self.cur.1) else {
             return;
         };
@@ -363,7 +361,7 @@ impl Overlay {
                 ((cr as u32) << 16) | ((cg as u32) << 8) | cb as u32,
                 1.0,
             )),
-            theme::BORDER,
+            theme::line(),
             1,
         );
         let tx = swatch.right + pad;
@@ -378,7 +376,7 @@ impl Overlay {
                 panel.top + pad + line,
             ),
             self.font_bold,
-            theme::FG,
+            theme::ink(),
             DT_SINGLELINE | DT_NOPREFIX,
         );
         let (sx, sy) = (self.cur.0 + self.shot.x, self.cur.1 + self.shot.y);
@@ -392,7 +390,7 @@ impl Overlay {
                 panel.top + pad + line,
             ),
             self.font,
-            theme::FG_MUTED,
+            theme::muted(),
             DT_SINGLELINE | DT_NOPREFIX | DT_RIGHT,
         );
         gdi::text(
@@ -405,7 +403,7 @@ impl Overlay {
                 panel.bottom - 2,
             ),
             self.font,
-            theme::FG_MUTED,
+            theme::muted(),
             DT_SINGLELINE | DT_NOPREFIX,
         );
     }
@@ -481,9 +479,9 @@ impl Overlay {
         clipboard::write_text(&hex);
         Some(Finish::Color(CardData {
             title: if self.vi {
-                "Màu · đã copy HEX".into()
+                "Đã chép mã màu".into()
             } else {
-                "Color · HEX copied".into()
+                "Colour copied".into()
             },
             text: format!("{hex}\nrgb({r}, {g}, {b})"),
             at: (x + self.shot.x, y + self.shot.y),
@@ -566,7 +564,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let dc = BeginPaint(hwnd, &mut ps);
-            with_ov(|o| o.paint(dc, ps.rcPaint));
+            // Vẽ vào bộ đệm rồi dán một lần: không nháy, mép cong mịn.
+            let r = ps.rcPaint;
+            with_ov(|o| {
+                let Some(b) = crate::capture::Dib::new(r.right - r.left, r.bottom - r.top) else {
+                    return;
+                };
+                let _ = SetViewportOrgEx(b.dc(), -r.left, -r.top, None);
+                o.paint(b.dc(), r);
+                let (w, h) = (r.right - r.left, r.bottom - r.top);
+                let _ = BitBlt(dc, r.left, r.top, w, h, b.dc(), r.left, r.top, SRCCOPY);
+            });
             let _ = EndPaint(hwnd, &ps);
             return LRESULT(0);
         }
@@ -629,6 +637,7 @@ pub fn start(mode: Mode, vi: bool) -> Result<(), String> {
     if is_open() {
         return Ok(());
     }
+    theme::sync_dark();
     let shot = Screenshot::capture().ok_or("Không chụp được màn hình")?;
     let dim = match mode {
         Mode::Lens => shot.dib.dimmed(0.45, (0x22, 0x27, 0x2e)),
@@ -735,8 +744,57 @@ mod tests {
     #[test]
     fn labels() {
         assert_eq!(hex_of(83, 155, 245), "#539BF5");
-        assert_eq!(ruler_label((10, 10), (40, 50)), "30 × 40 px · 50 px");
-        assert_eq!(ruler_label((40, 50), (10, 10)), "30 × 40 px · 50 px");
+        assert_eq!(ruler_label((10, 10), (40, 50)), "30 × 40 px (50 px)");
+        assert_eq!(ruler_label((40, 50), (10, 10)), "30 × 40 px (50 px)");
+    }
+
+    /// Vẽ hai lớp phủ và thẻ ra ảnh để xem: `OV_SHOTS=<thư mục> cargo test ov_shots -- --ignored`.
+    #[test]
+    #[ignore]
+    fn ov_shots() {
+        let dir = std::path::PathBuf::from(std::env::var("OV_SHOTS").unwrap());
+        crate::pie::register_gdi_fonts();
+        theme::sync_dark();
+        let (w, h) = (900, 560);
+        let make = |mode| {
+            let dib = crate::capture::Dib::new(w, h).unwrap();
+            gdi::fill(dib.dc(), gdi::rect(0, 0, w, h), Rgba::hex(0xf4f1ea, 1.0));
+            for i in 0..9 {
+                let y = 90 + i * 48;
+                let c = [0x3d5a80, 0xd1495b, 0x2a9d8f][i as usize % 3];
+                gdi::fill(
+                    dib.dc(),
+                    gdi::rect(60, y, 60 + 90 * (i % 5 + 2), y + 20),
+                    Rgba::hex(c, 1.0),
+                );
+            }
+            let dim = dib.dimmed(0.45, (0x22, 0x27, 0x2e));
+            Overlay {
+                hwnd: HWND::default(),
+                mode,
+                vi: true,
+                shot: Screenshot { x: 0, y: 0, dib },
+                dim: if mode == Mode::Lens { dim } else { None },
+                k: 1.25,
+                font: gdi::font(16, false),
+                font_bold: gdi::font(17, true),
+                hint: gdi::rect(156, 30, 744, 70),
+                monitor: gdi::rect(0, 0, w, h),
+                cur: (560, 240),
+                press: None,
+                sel: Some(gdi::rect(200, 130, 520, 330)),
+                ruler: Some(((120, 200), (380, 420))),
+                ruler_copied: true,
+                closing: false,
+                activated: false,
+            }
+        };
+        for (mode, name) in [(Mode::Lens, "lens.bmp"), (Mode::Pick, "pick.bmp")] {
+            let o = make(mode);
+            let out = crate::capture::Dib::new(w, h).unwrap();
+            o.paint(out.dc(), gdi::rect(0, 0, w, h));
+            crate::pie::shots::save(&out, &dir.join(name));
+        }
     }
 
     #[test]

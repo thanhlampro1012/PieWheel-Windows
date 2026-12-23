@@ -114,17 +114,17 @@ pub fn items_for(slot: Slot, kind: AppKind, vi: bool) -> Vec<SubItem> {
         ],
         #[cfg(windows)]
         Slot::History => vec![
-            item(vi, "SnapLens", "SnapLens", LensHistory),
-            item(vi, "Nhật ký nộp", "Submit log", SubmitLog),
+            item(vi, "Chữ đã đọc", "Text read", LensHistory),
+            item(vi, "Bài đã nộp", "Handed in", SubmitLog),
         ],
         Slot::Smart => match kind {
             AppKind::Explorer => vec![
-                item(vi, "Copy path", "Copy path", ExplorerCopyPath),
+                item(vi, "Chép path", "Copy path", ExplorerCopyPath),
                 item(vi, "Terminal", "Terminal", ExplorerTerminal),
-                item(vi, "Nhật ký nộp", "Submit log", SubmitLog),
+                item(vi, "Bài đã nộp", "Handed in", SubmitLog),
             ],
             AppKind::Browser => vec![
-                item(vi, "Link MD", "MD link", BrowserMdLink),
+                item(vi, "Link Markdown", "Markdown link", BrowserMdLink),
                 item(vi, "Kính lúp", "Magnifier", Magnifier),
             ],
             AppKind::Code => vec![
@@ -141,7 +141,7 @@ pub fn items_for(slot: Slot, kind: AppKind, vi: bool) -> Vec<SubItem> {
 pub fn island_items(vi: bool) -> Vec<SubItem> {
     vec![
         item(vi, "Ghi chú nhanh", "Quick note", SubAction::IslandNote),
-        item(vi, "Tắt/bật mic", "Mute mic", SubAction::IslandMic),
+        item(vi, "Bật tắt mic", "Mute mic", SubAction::IslandMic),
     ]
 }
 

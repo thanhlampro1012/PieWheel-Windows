@@ -1,4 +1,4 @@
-//! Icon PieWheel vẽ bằng code (không cần file `.ico`): đĩa tối + 6 cánh, cánh 12h màu accent.
+//! Icon PieWheel vẽ bằng code (không cần file `.ico`): cái bánh trong đĩa men, thiếu một miếng.
 //! Dùng cho khay hệ thống và cửa sổ Studio.
 
 use windows::Win32::Foundation::BOOL;
@@ -73,14 +73,27 @@ mod tests {
         assert_eq!(p.len(), 1024);
         // Góc ngoài trong suốt.
         assert_eq!(at(&p, s, 0, 0) >> 24, 0);
-        // Tâm là đĩa tối, đặc.
-        assert_eq!(at(&p, s, 16, 16), 0xff22272e);
-        // Cánh 12h (phía trên tâm) màu accent, cánh 6h màu sáng.
-        assert_eq!(at(&p, s, 16, 6) & 0xffffff, 0x539bf5);
-        assert_eq!(at(&p, s, 16, 25) & 0xffffff, PETAL);
-        // Khe giữa cánh 12h và 2h (góc 30°) vẫn là đĩa tối.
-        let (x, y) = (16.0 + 9.0 * 0.5f32, 16.0 - 9.0 * 0.866f32);
-        assert_eq!(at(&p, s, x as u32, y as u32) & 0xffffff, DISC);
+        // Miệng đĩa mang màu men suy ra từ màu nhấn.
+        assert_eq!(at(&p, s, 16, 1), 0xff000000 | enamel_rgb(0x539bf5));
+        // Miếng đã lấy đi (khoảng 1h) lộ đáy đĩa trắng.
+        let (x, y) = (16.0 + 9.0 * 0.47f32, 16.0 - 9.0 * 0.88f32);
+        assert_eq!(at(&p, s, x as u32, y as u32) & 0xffffff, DISH);
+        // Phần còn lại: nhân đỏ bên trong, vỏ vàng bên ngoài.
+        let ring = |r: f32| {
+            (0..360)
+                .map(|d| (d as f32).to_radians())
+                .map(|a| {
+                    at(
+                        &p,
+                        s,
+                        (16.0 + r * a.sin()) as u32,
+                        (16.0 - r * a.cos()) as u32,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(ring(7.0).contains(&(0xff000000 | JAM)));
+        assert!(ring(11.3).contains(&(0xff000000 | CRUST)));
     }
 
     #[test]

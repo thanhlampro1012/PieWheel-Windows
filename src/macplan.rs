@@ -178,25 +178,25 @@ pub fn petal(
     let t = |v: &'static str, e: &'static str| if vi { v } else { e };
     match slot {
         #[cfg(windows)]
-        Slot::Island | Slot::History => ("SnapLens", MacAction::Lens),
+        Slot::Island | Slot::History => (t("Soi chữ", "Read text"), MacAction::Lens),
         Slot::Pin => (t("Phóng to", "Maximize"), MacAction::Maximize),
-        Slot::SnapLens => ("SnapLens", MacAction::Lens),
+        Slot::SnapLens => (t("Soi chữ", "Read text"), MacAction::Lens),
         Slot::SnapRight => (t("Nửa phải", "Snap right"), MacAction::Snap(Side::Right)),
         Slot::SnapLeft => (t("Nửa trái", "Snap left"), MacAction::Snap(Side::Left)),
         Slot::TextTools => (text_mode.label(vi), MacAction::Text(text_mode)),
         Slot::Smart => match kind {
             AppKind::Explorer => (t("Nộp bài", "Submit"), MacAction::FinderSubmit),
-            AppKind::Browser => ("Copy link", MacAction::BrowserCopyLink),
-            AppKind::Code => ("Format code", MacAction::CodeFormat),
+            AppKind::Browser => (t("Chép link", "Copy link"), MacAction::BrowserCopyLink),
+            AppKind::Code => (t("Sắp code", "Tidy code"), MacAction::CodeFormat),
             AppKind::Other => ("Mission Control", MacAction::MissionControl),
         },
     }
 }
 
 /// Dòng phụ dưới nhãn cánh.
-pub fn sublabel(slot: Slot, _vi: bool) -> Option<&'static str> {
+pub fn sublabel(slot: Slot, vi: bool) -> Option<&'static str> {
     match slot {
-        Slot::SnapLens => Some("OCR · QR"),
+        Slot::SnapLens => Some(if vi { "hoặc mã QR" } else { "or a QR code" }),
         _ => None,
     }
 }

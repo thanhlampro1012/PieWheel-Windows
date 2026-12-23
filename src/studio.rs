@@ -1,21 +1,22 @@
-//! PieWheel Studio — cửa sổ cài đặt (GDI, theme GitHub Dark Dimmed).
-//! Tab *Chung*: MSSV / Họ tên / mẫu tên nộp bài, chế độ nộp, phím kích hoạt, ngôn ngữ,
-//! khởi động cùng Windows, gửi thông báo sang Dynamic Island, kiểm tra bản mới.
-//! Tab *Profiles*: thêm / xóa / sắp xếp / đặt mặc định profile, app tự kích hoạt,
-//! hành động riêng (gõ tay hoặc chọn từ *thư viện* ~190 hành động chia theo nhóm),
-//! ★ = hàng đó thay luôn cánh chính, nhập / xuất `.json`.
-//! Tab *Lịch sử*: các lần nộp bài gần nhất, bấm để mở Explorer chọn sẵn file.
+//! Cửa sổ cài đặt của PieWheel (GDI, riêng cái bánh vẽ bằng Direct2D trong `pie`).
+//! Trang *Chung*: thông tin nộp bài, cách mở bánh, ngôn ngữ, khởi động cùng Windows, màu men.
+//! Trang *Thực đơn* (profile trong mã nguồn): thêm / xóa / sắp xếp, ứng dụng nào dùng thực đơn
+//! nào, món riêng gõ tay hoặc lấy từ thư viện có sẵn, đánh dấu Thay = món chiếm cả miếng bánh,
+//! nhập / xuất `.json`.
+//! Trang *Đã nộp*: các lần nộp bài gần nhất, bấm để mở Explorer chọn sẵn file.
+//! Trang *Xếp bánh*: kéo các miếng để đổi chỗ, xem miếng nào làm gì và đã dùng bao nhiêu lần.
 //! Dùng được hoàn toàn bằng bàn phím: Tab / Shift+Tab, Space / Enter, mũi tên, Ctrl+Tab.
 //! Chỉ tồn tại khi đang mở → không tốn RAM lúc rảnh.
 
 use crate::capture::Dib;
 use crate::config::{self, AppConfig};
-use crate::geometry::{self, Slot};
+use crate::geometry::Slot;
 use crate::presets::{self, CATS, PRESETS};
 use crate::profiles::{self, CustomAction, Profile};
+use crate::spring::Spring;
 use crate::submit::SubmitMode;
 use crate::theme::{self, Rgba};
-use crate::{actions, autostart, gdi, hook};
+use crate::{actions, autostart, gdi, hook, pie, subs, usage};
 use std::cell::RefCell;
 use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -24,9 +25,9 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateSolidBrush, DeleteObject, EndPaint, GetMonitorInfoW, InvalidateRect,
-    MonitorFromPoint, ScreenToClient, SetBkColor, SetTextColor, DT_CENTER, DT_END_ELLIPSIS,
-    DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, HBRUSH, HDC, HFONT, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SRCCOPY,
+    MonitorFromPoint, ScreenToClient, SetBkColor, SetTextColor, DRAW_TEXT_FORMAT, DT_CENTER,
+    DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK,
+    HBRUSH, HDC, HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SRCCOPY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -37,13 +38,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, GetDlgCtrlID,
-    GetWindowTextLengthW, GetWindowTextW, IsChild, IsDialogMessageW, LoadCursorW, RegisterClassExW,
-    SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow, HMENU, HTCAPTION, HTCLIENT,
-    ICON_BIG, ICON_SMALL, IDC_ARROW, MSG, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_CAPTURECHANGED, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT,
-    WM_SETFONT, WM_SETICON, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_POPUP,
-    WS_TABSTOP, WS_VISIBLE,
+    GetWindowTextLengthW, GetWindowTextW, IsChild, IsDialogMessageW, KillTimer, LoadCursorW,
+    RegisterClassExW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowTextW, ShowWindow,
+    HMENU, HTCAPTION, HTCLIENT, ICON_BIG, ICON_SMALL, IDC_ARROW, MSG, SW_HIDE, SW_SHOW,
+    SW_SHOWNORMAL, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CAPTURECHANGED, WM_COMMAND, WM_DESTROY,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_SETFONT, WM_SETICON, WM_TIMER, WNDCLASSEXW, WS_CHILD,
+    WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 
 // Hằng số của EDIT control (nằm trong feature Win32_UI_Controls — khai báo tay cho gọn).
@@ -83,9 +84,13 @@ const W: f32 = 720.0;
 const CONTENT_TOP: f32 = 110.0;
 const H: f32 = CONTENT_TOP + 444.0;
 const PAD: f32 = 24.0;
-const CANVAS: Rgba = Rgba::hex(0x191d24, 1.0);
-const BAR: Rgba = Rgba::hex(0x101319, 1.0);
-const TEXT: Rgba = Rgba::hex(0xf0f4f8, 1.0);
+const NAVY: Rgba = Rgba::hex(0x0d1730, 1.0);
+/// Chữ một dòng, giữa theo chiều dọc, dài quá thì cắt bằng dấu "…".
+const ONE_LINE: DRAW_TEXT_FORMAT =
+    DRAW_TEXT_FORMAT(DT_SINGLELINE.0 | DT_NOPREFIX.0 | DT_VCENTER.0 | DT_END_ELLIPSIS.0);
+/// Nhịp vẽ khi miếng bánh đang nhô ra / thụt vào. Dừng hẳn khi mọi thứ đã yên.
+const TIMER_LIFT: usize = 1;
+const LIFT_MS: u32 = 15;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tog {
@@ -116,6 +121,8 @@ const TABS: [Page; 4] = [Page::General, Page::Profiles, Page::History, Page::Whe
 enum Item {
     Sector(usize),
     WheelReset,
+    /// Xóa số lần đã chọn từng miếng.
+    UsageClear,
     Flick,
     Toggle(Tog),
     Mode(SubmitMode),
@@ -171,7 +178,7 @@ fn next_profile_slot(order: &[usize; 8], current: &str) -> &'static str {
 fn kind_label(kind: &str, vi: bool) -> &'static str {
     match kind {
         "keys" => tr(vi, "Phím", "Keys"),
-        "url" => "URL",
+        "url" => "Web",
         "open" => tr(vi, "Mở", "Open"),
         "run" => tr(vi, "Chạy", "Run"),
         _ => "?",
@@ -181,17 +188,21 @@ fn kind_label(kind: &str, vi: bool) -> &'static str {
 /// Gợi ý cách nhập giá trị theo loại (hiện ở chân trang khi ô giá trị đang được gõ).
 fn kind_hint(kind: &str, vi: bool) -> &'static str {
     match kind {
-        "keys" => tr(vi, "Vd: Ctrl+Shift+T, Win+V", "e.g. Ctrl+Shift+T, Win+V"),
-        "url" => tr(vi, "Vd: github.com", "e.g. github.com"),
+        "keys" => tr(
+            vi,
+            "Ví dụ Ctrl+Shift+T, Win+V",
+            "Like Ctrl+Shift+T or Win+V",
+        ),
+        "url" => tr(vi, "Ví dụ github.com", "Like github.com"),
         "open" => tr(
             vi,
-            "File / thư mục / shell:Downloads",
-            "File, folder, shell:…",
+            "File, thư mục, hoặc shell:Downloads",
+            "A file, a folder, or shell:Downloads",
         ),
         _ => tr(
             vi,
-            "Lệnh + tham số, {text} {file}",
-            "Command + args, {text} {file}",
+            "Lệnh cần chạy. {text} là chữ đang chọn, {file} là file",
+            "Command. {text} is the selected text, {file} the file",
         ),
     }
 }
@@ -199,41 +210,142 @@ fn kind_hint(kind: &str, vi: bool) -> &'static str {
 /// Gợi ý khi rê chuột / di chuyển bàn phím vào mục.
 fn item_hint(it: Item, vi: bool) -> Option<&'static str> {
     Some(match it {
-        Item::RowPick(_) => tr(
+        Item::RowPick(_) => tr(vi, "Lấy từ các món có sẵn", "Pick a ready-made one"),
+        Item::RowSlot(_) => tr(
             vi,
-            "Chọn từ thư viện ~190 hành động",
-            "Pick from ~190 actions",
+            "Bấm để chuyển sang miếng kế tiếp",
+            "Click for the next slice",
         ),
-        Item::RowSlot(_) => tr(vi, "Bấm để đổi cánh hiện chip", "Click to change slot"),
-        Item::RowKind(_) => tr(vi, "Bấm để đổi loại hành động", "Click to change kind"),
+        Item::RowKind(_) => tr(vi, "Bấm để đổi kiểu", "Click to change the kind"),
         Item::RowMain(_) => tr(
             vi,
-            "★ = thay luôn cánh chính bằng hành động này",
-            "★ = replace the main petal with this action",
+            "Đánh dấu để món này chiếm cả miếng bánh",
+            "Tick to give this item the whole slice",
         ),
-        Item::ProfUp | Item::ProfDown => tr(vi, "Đổi thứ tự profile", "Reorder profile"),
-        Item::ProfDefault => tr(vi, "Dùng khi app không khớp", "Used when no app matches"),
+        Item::ProfUp | Item::ProfDown => tr(vi, "Đổi thứ tự thực đơn", "Reorder the menus"),
+        Item::ProfDefault => tr(
+            vi,
+            "Dùng khi ứng dụng không có thực đơn riêng",
+            "Used in apps without a menu of their own",
+        ),
         Item::Import => tr(
             vi,
-            "Nhập profile từ file .json",
-            "Import profiles from .json",
+            "Lấy thực đơn từ file .json",
+            "Load menus from a .json file",
         ),
-        Item::Export => tr(vi, "Xuất ra .json để sao lưu", "Export to .json backup"),
-        Item::ProfSel(_) => tr(vi, "↑↓ để chọn profile", "↑↓ to pick a profile"),
-        Item::LibCat(_) => tr(vi, "↑↓ để đổi nhóm", "↑↓ to change group"),
-        Item::LibEntry(_) => tr(vi, "Enter để gắn vào hàng", "Enter to assign"),
+        Item::Export => tr(
+            vi,
+            "Lưu thực đơn ra file .json",
+            "Save the menus to a .json file",
+        ),
+        Item::ProfSel(_) => tr(vi, "Mũi tên lên xuống để chọn", "Arrow keys to choose"),
+        Item::LibCat(_) => tr(vi, "Mũi tên lên xuống để đổi nhóm", "Arrow keys to change"),
+        Item::LibEntry(_) => tr(vi, "Enter để thêm món này", "Press Enter to add it"),
         Item::HistRow(_) => tr(
             vi,
-            "Bấm để mở thư mục, chọn sẵn file đã nộp",
-            "Click to show the file in Explorer",
+            "Bấm để mở thư mục chứa file này",
+            "Click to show this file in its folder",
         ),
+        Item::Mode(SubmitMode::Rename) => tr(
+            vi,
+            "Đổi tên ngay, bản nộp trước cất vào _DaNop",
+            "Renames it, the earlier version goes to _DaNop",
+        ),
+        Item::Mode(SubmitMode::Copy) => tr(
+            vi,
+            "File gốc giữ nguyên, bản nộp nằm trong NopBai",
+            "Keeps the original, the copy goes to NopBai",
+        ),
+        Item::Accent(0) => tr(vi, "Theo màu của Dynamic Island", "Follows Dynamic Island"),
+        Item::Accent(i) => {
+            let (v, e) = DISH_NAMES[i - 1];
+            tr(vi, v, e)
+        }
         Item::Toggle(Tog::Updates) => tr(
             vi,
-            "1 lần/ngày, chỉ tải bản chính thức (SHA-256)",
-            "Once a day, official builds only (SHA-256)",
+            "Mỗi ngày hỏi GitHub một lần, chỉ lấy bản chính thức",
+            "Asks GitHub once a day, official builds only",
+        ),
+        Item::Toggle(Tog::Fullscreen) => tr(
+            vi,
+            "Để không mở nhầm lúc chơi game, xem phim",
+            "So it stays out of games and films",
+        ),
+        Item::Toggle(Tog::Caps) => tr(
+            vi,
+            "Bấm nhanh CapsLock vẫn bật tắt chữ hoa như thường",
+            "A quick tap still toggles capitals",
+        ),
+        Item::Flick => tr(
+            vi,
+            "Bấm chuột phải bình thường vẫn ra menu như cũ",
+            "A plain right click still opens its menu",
+        ),
+        Item::UsageClear => tr(
+            vi,
+            "Số lần chỉ lưu trên máy này",
+            "Counts are kept on this PC only",
         ),
         _ => return None,
     })
+}
+
+/// Tên màu men, cùng thứ tự `theme::ACCENT_PALETTE`.
+const DISH_NAMES: [(&str, &str); 8] = [
+    ("Xanh cô ban", "Cobalt"),
+    ("Xanh da trời", "Sky blue"),
+    ("Tím", "Purple"),
+    ("Hồng", "Pink"),
+    ("Xanh lá", "Green"),
+    ("Cam đất", "Burnt orange"),
+    ("Vàng mật", "Honey"),
+    ("Xám bạc", "Grey"),
+];
+
+/// Mỗi miếng bánh làm gì, nói ngắn gọn.
+fn slice_about(slot: Slot, vi: bool) -> &'static str {
+    match slot {
+        Slot::Pin => tr(
+            vi,
+            "Giữ cửa sổ này luôn nằm trên các cửa sổ khác. Chọn lần nữa để bỏ ghim. Lăn chuột trên miếng này để chỉnh độ mờ.",
+            "Keeps this window above the others. Choose again to let it go. Scroll on the slice to make the window see-through.",
+        ),
+        Slot::SnapLens => tr(
+            vi,
+            "Khoanh một vùng trên màn hình để lấy chữ trong ảnh, đọc mã QR hoặc lấy lại bảng.",
+            "Draw a box on the screen to copy the text in it, read a QR code or lift a table.",
+        ),
+        Slot::SnapRight => tr(
+            vi,
+            "Đặt cửa sổ này vào nửa phải màn hình.",
+            "Puts this window on the right half of the screen.",
+        ),
+        Slot::SnapLeft => tr(
+            vi,
+            "Đặt cửa sổ này vào nửa trái màn hình.",
+            "Puts this window on the left half of the screen.",
+        ),
+        Slot::Smart => tr(
+            vi,
+            "Đổi theo nơi bạn đang đứng: trong thư mục thì nộp bài, trong trình duyệt thì chép link, trong VS Code thì sắp lại code, nơi khác thì mở kính lúp lấy màu.",
+            "Changes with where you are: hands in files in a folder, copies the link in a browser, tidies code in VS Code, opens the colour magnifier elsewhere.",
+        ),
+        Slot::Island => tr(
+            vi,
+            "Tìm tài liệu trong máy bằng Dynamic Island.",
+            "Searches your documents through Dynamic Island.",
+        ),
+        Slot::History => tr(
+            vi,
+            "Xem lại những lần lấy chữ gần đây và các bài đã nộp.",
+            "Looks back at recent text grabs and files you handed in.",
+        ),
+        Slot::TextTools => tr(
+            vi,
+            "Sửa chữ vừa chép: bỏ định dạng, đổi hoa thường, bỏ dấu. Lăn chuột trên miếng này để đổi kiểu.",
+            "Fixes the text you just copied: plain text, letter case, no accents. Scroll on the slice to switch.",
+        ),
+    }
 }
 
 /// Hàng mới / hàng trống: mặc định cánh 6h, loại URL.
@@ -250,7 +362,7 @@ fn padded(list: &[Profile]) -> Vec<Profile> {
     let mut v = list.to_vec();
     if v.is_empty() {
         v.push(Profile {
-            name: "Profile 1".into(),
+            name: "Menu 1".into(),
             ..Default::default()
         });
     }
@@ -287,16 +399,16 @@ fn tog_label(t: Tog, vi: bool) -> &'static str {
         Tog::AltQ => tr(vi, "Giữ Alt + Q", "Hold Alt + Q"),
         Tog::Fullscreen => tr(
             vi,
-            "Không mở khi đang toàn màn hình",
-            "Ignore in fullscreen apps",
+            "Không mở khi xem toàn màn hình",
+            "Stay closed in full screen",
         ),
-        Tog::Autostart => tr(vi, "Khởi động cùng Windows", "Start with Windows"),
+        Tog::Autostart => tr(vi, "Mở cùng Windows", "Start with Windows"),
         Tog::Island => tr(
             vi,
-            "Thông báo qua Dynamic Island",
-            "Notify via Dynamic Island",
+            "Báo tin qua Dynamic Island",
+            "Messages on Dynamic Island",
         ),
-        Tog::Updates => tr(vi, "Tự động cập nhật", "Auto-update"),
+        Tog::Updates => tr(vi, "Tự cập nhật", "Update by itself"),
     }
 }
 
@@ -316,14 +428,17 @@ struct Layout {
     langs: [RECT; 2],
     accent_label: RECT,
     accents: [RECT; 9],
-    separator: RECT,
     open_json: RECT,
     cancel: RECT,
     save: RECT,
     status: RECT,
     // Thanh tab dưới tiêu đề.
     tabs: [RECT; 4],
-    sectors: [RECT; 8],
+    /// Tâm bánh (pixel) và số pixel mỗi DIP của bánh.
+    pie: (f32, f32, f32),
+    about_title: RECT,
+    about: RECT,
+    usage_clear: RECT,
     flick: RECT,
     // Tab Profiles.
     prof_rows: [RECT; LIST_ROWS],
@@ -390,10 +505,10 @@ fn layout(k: f32) -> Layout {
     let (fx, fw) = (dx + 80.0, W - PAD - dx - 80.0);
     let row_y = |i: usize| 182.0 + i as f32 * 34.0;
     let cols = [
-        (dx, 100.0),
-        (dx + 104.0, 52.0),
-        (dx + 160.0, 58.0),
-        (dx + 222.0, W - PAD - dx - 222.0 - 68.0),
+        (dx, 118.0),
+        (dx + 122.0, 52.0),
+        (dx + 178.0, 50.0),
+        (dx + 232.0, W - PAD - dx - 232.0 - 68.0),
         (W - PAD - 62.0, 26.0),
         (W - PAD - 32.0, 32.0),
     ];
@@ -403,12 +518,12 @@ fn layout(k: f32) -> Layout {
     let (cx, cw) = (dx, 132.0);
     let (ix, iw) = (dx + cw + 8.0, W - PAD - dx - cw - 8.0);
     Layout {
-        title: rect(PAD + 36.0, 10.0, 250.0, 32.0),
+        title: rect(PAD + 40.0, 8.0, 250.0, 36.0),
         close: rect(W - 16.0 - 34.0, 9.0, 34.0, 34.0),
         sections: [
-            (r(lx, 62.0, col, 20.0), "Nộp bài", "Submission"),
-            (r(rx, 62.0, col, 20.0), "Mở vòng chọn", "Activation"),
-            (r(rx, 240.0, col, 20.0), "Hệ thống", "System"),
+            (r(lx, 62.0, col, 20.0), "Nộp bài", "Handing in work"),
+            (r(rx, 62.0, col, 20.0), "Mở bánh bằng", "Open the pie with"),
+            (r(rx, 240.0, col, 20.0), "Cửa sổ và máy", "On this PC"),
         ],
         field_labels: [fl0, fl1, fl2],
         fields: [f0, f1, f2],
@@ -427,7 +542,6 @@ fn layout(k: f32) -> Layout {
         ],
         accent_label: r(lx, 382.0, col, 18.0),
         accents: std::array::from_fn(|i| r(lx + i as f32 * (col - 26.0) / 8.0, 402.0, 26.0, 26.0)),
-        separator: r(0.0, footer - 16.0, W, 1.0),
         open_json: r(PAD, footer, 150.0, 34.0),
         cancel: r(W - PAD - 96.0 * 2.0 - 10.0, footer, 96.0, 34.0),
         save: r(W - PAD - 96.0, footer, 96.0, 34.0),
@@ -438,16 +552,11 @@ fn layout(k: f32) -> Layout {
             34.0,
         ),
         tabs: std::array::from_fn(|i| rect(PAD + i as f32 * tab_w, 52.0, tab_w, 40.0)),
-        sectors: std::array::from_fn(|i| {
-            let (x, y) = geometry::polar(0.0, 0.0, 1.0, Slot::ALL[i].angle());
-            r(
-                W / 2.0 + 216.0 * x - 71.0,
-                240.0 + 124.0 * y - 24.0,
-                142.0,
-                48.0,
-            )
-        }),
-        flick: r(W / 2.0 - 120.0, 398.0, 240.0, 30.0),
+        pie: (198.0 * k, 292.0 * k, k),
+        about_title: rect(396.0, 118.0, W - PAD - 396.0, 30.0),
+        about: rect(396.0, 156.0, W - PAD - 396.0, 214.0),
+        usage_clear: rect(396.0, 376.0, 180.0, 28.0),
+        flick: rect(388.0, 420.0, W - PAD - 388.0, 34.0),
         prof_rows: std::array::from_fn(|i| r(PAD, 62.0 + i as f32 * 32.0, lw, 30.0)),
         prof_add: r(PAD, 322.0, half, 30.0),
         prof_del: r(PAD + lw / 2.0 + 2.0, 322.0, half, 30.0),
@@ -511,8 +620,11 @@ impl Layout {
                     Some(Item::WheelReset)
                 } else if c(&self.flick) {
                     Some(Item::Flick)
+                } else if c(&self.usage_clear) {
+                    Some(Item::UsageClear)
                 } else {
-                    at(&self.sectors).map(Item::Sector)
+                    let (cx, cy, k) = self.pie;
+                    pie::position_at((x as f32 - cx) / k, (y as f32 - cy) / k).map(Item::Sector)
                 }
             }
             Page::History => {
@@ -592,7 +704,24 @@ struct Studio {
     font_small: HFONT,
     font_bold: HFONT,
     font_title: HFONT,
+    /// Tiêu đề nhỏ trong trang và chữ trên tab.
+    font_head: HFONT,
+    font_tab: HFONT,
     font_icon: HFONT,
+    /// Dấu nhỏ trong ô đánh dấu, nút kính lúp.
+    font_mark: HFONT,
+    /// Icon bánh ở thanh tiêu đề và ở trang trống: (cạnh, điểm ảnh 0xAARRGGBB).
+    logo: (u32, Vec<u32>),
+    logo_big: (u32, Vec<u32>),
+    /// Bộ vẽ bánh, tạo khi mở trang Xếp bánh.
+    art: Option<pie::DcArt>,
+    /// Mức nhô ra của từng miếng (theo `Slot::ALL`).
+    lift: [Spring; 8],
+    /// Đang kéo miếng bánh: lệch bao nhiêu DIP so với chỗ cũ, và điểm bắt đầu kéo (pixel).
+    carry: Option<(f32, f32)>,
+    grab: (i32, i32),
+    calm: bool,
+    usage: usage::Usage,
     edit_brush: HBRUSH,
     edits: [HWND; 3],
     /// ID của ô nhập đang có focus (để vẽ viền accent).
@@ -643,7 +772,10 @@ impl Drop for Studio {
                 self.font_small,
                 self.font_bold,
                 self.font_title,
+                self.font_head,
+                self.font_tab,
                 self.font_icon,
+                self.font_mark,
             ] {
                 let _ = DeleteObject(f);
             }
@@ -730,6 +862,17 @@ impl Studio {
         self.cfg.is_vi()
     }
 
+    /// Mục có đang hiện để bấm không (bảng thực đơn chỉ hiện các hàng cần dùng).
+    fn reachable(&self, it: Item) -> bool {
+        match it {
+            Item::RowSlot(i) | Item::RowKind(i) | Item::RowMain(i) | Item::RowPick(i) => {
+                i < self.shown_rows()
+            }
+            Item::UsageClear => self.usage.total() > 0,
+            _ => true,
+        }
+    }
+
     fn px(&self, v: f32) -> i32 {
         (v * self.k).round() as i32
     }
@@ -738,6 +881,40 @@ impl Studio {
         unsafe {
             let _ = InvalidateRect(self.hwnd, None, false);
         }
+    }
+
+    /// Đẩy các miếng bánh về đúng mức nhô ra. Chạy theo nhịp timer tới khi mọi thứ đứng yên.
+    fn lift_to_focus(&mut self) {
+        if self.page != Page::Wheel {
+            return;
+        }
+        let up = self
+            .focus_slice()
+            .filter(|p| self.dragging_sector() != Some(*p))
+            .map(|p| self.cfg.wheel_order[p]);
+        for (i, l) in self.lift.iter_mut().enumerate() {
+            l.target = if up == Some(i) { 1.0 } else { 0.0 };
+            if self.calm {
+                l.snap_to(l.target);
+            }
+        }
+        if self.lift.iter().any(|l| !l.is_settled()) {
+            unsafe {
+                SetTimer(self.hwnd, TIMER_LIFT, LIFT_MS, None);
+            }
+        }
+    }
+
+    fn lift_tick(&mut self) {
+        for l in &mut self.lift {
+            l.step(LIFT_MS as f32 / 1000.0);
+        }
+        if self.lift.iter().all(|l| l.is_settled()) {
+            unsafe {
+                let _ = KillTimer(self.hwnd, TIMER_LIFT);
+            }
+        }
+        self.invalidate();
     }
 
     /// Chọn màu nhấn: xem trước ngay (Studio + icon khay), Lưu mới ghi vào config.
@@ -751,20 +928,13 @@ impl Studio {
             crate::accent_refresh();
             set_window_icons(self.hwnd);
         }
-        self.status = if i == 0 {
-            tr(
-                vi,
-                "Màu nhấn: tự động theo Dynamic Island",
-                "Accent: follow Dynamic Island",
-            )
-            .into()
+        self.logo = logo(self.logo.0);
+        self.logo_big = logo(self.logo_big.0);
+        let name = item_hint(Item::Accent(i), vi).unwrap_or_default();
+        self.status = if vi {
+            format!("{name}. Bấm Lưu để giữ màu này.")
         } else {
-            format!(
-                "{} {} — {}",
-                tr(vi, "Màu nhấn", "Accent"),
-                self.cfg.accent_color,
-                tr(vi, "bấm Lưu để giữ", "press Save to keep")
-            )
+            format!("{name}. Press Save to keep it.")
         };
         self.status_ok = true;
     }
@@ -794,13 +964,6 @@ impl Studio {
         }
     }
 
-    fn prof_edits(&self) -> impl Iterator<Item = HWND> + '_ {
-        [self.pname, self.papps]
-            .into_iter()
-            .chain(self.rlabel)
-            .chain(self.rvalue)
-    }
-
     fn kind_at(&self, row: usize) -> &str {
         self.prof
             .get(self.sel)
@@ -814,12 +977,16 @@ impl Studio {
         if (ID_RVALUE..ID_RVALUE + ROWS).contains(&id) {
             kind_hint(self.kind_at(id - ID_RVALUE), vi)
         } else if (ID_RLABEL..ID_RLABEL + ROWS).contains(&id) {
-            tr(vi, "Tên chip, tối đa 14 ký tự", "Chip label, max 14 chars")
+            tr(
+                vi,
+                "Tên ngắn thôi, tối đa 14 chữ",
+                "Keep it short, 14 letters at most",
+            )
         } else if id == ID_SEARCH {
             tr(
                 vi,
-                "Gõ không dấu: khoa may, wifi…",
-                "e.g. lock, wifi, ctrl+t…",
+                "Gõ không dấu cũng được, ví dụ khoa may",
+                "Like lock, wifi or ctrl+t",
             )
         } else {
             ""
@@ -847,6 +1014,7 @@ impl Studio {
             };
             set(self.rvalue[i], &v);
         }
+        self.sync_rows();
     }
 
     /// Đọc các ô vào profile đang chọn.
@@ -892,7 +1060,11 @@ impl Studio {
         self.read_profile();
         self.hint = "";
         let mut p = Profile {
-            name: format!("Profile {}", self.prof.len() + 1),
+            name: format!(
+                "{} {}",
+                tr(self.vi(), "Thực đơn", "Menu"),
+                self.prof.len() + 1
+            ),
             ..Default::default()
         };
         p.actions = vec![blank_action(); ROWS];
@@ -954,11 +1126,13 @@ impl Studio {
 
     fn cancel_sector(&mut self) {
         self.wheel_selected = None;
+        self.carry = None;
         if matches!(self.pressed.take(), Some(Item::Sector(_))) {
             unsafe {
                 let _ = ReleaseCapture();
             }
         }
+        self.lift_to_focus();
     }
 
     fn show_page(&mut self, page: Page) {
@@ -972,6 +1146,9 @@ impl Studio {
             self.read_profile();
         }
         self.page = page;
+        if page == Page::Wheel {
+            self.enter_wheel();
+        }
         if page == Page::History {
             self.hist = crate::submit_pro::read_log(&crate::submit_pro::log_path());
             self.hist_hi = self.hist_hi.min(self.hist.len().saturating_sub(1));
@@ -985,11 +1162,25 @@ impl Studio {
             for e in self.edits {
                 let _ = ShowWindow(e, cmd(page == Page::General));
             }
-            for e in self.prof_edits() {
+            for e in [self.pname, self.papps] {
                 let _ = ShowWindow(e, cmd(page == Page::Profiles));
             }
+            self.sync_rows();
             let _ = ShowWindow(self.search, cmd(page == Page::Library));
             let _ = SetFocus(self.hwnd);
+        }
+    }
+
+    fn enter_wheel(&mut self) {
+        self.usage = usage::Usage::load_from(&usage::path());
+        for l in &mut self.lift {
+            l.snap_to(0.0);
+        }
+        if self.art.is_none() {
+            match pie::DcArt::new() {
+                Ok(a) => self.art = Some(a),
+                Err(e) => crate::log_line(&format!("Trang Xếp bánh: {e}")),
+            }
         }
     }
 
@@ -1007,9 +1198,9 @@ impl Studio {
         self.focus_edit(self.search);
         let vi = self.vi();
         self.hint = if vi {
-            "Chọn hành động cho hàng đang sửa"
+            "Gõ để tìm, mũi tên để chọn, Enter để thêm"
         } else {
-            "Pick an action for the row"
+            "Type to search, arrows to move, Enter to add"
         };
     }
 
@@ -1048,12 +1239,11 @@ impl Studio {
         }
         self.show_page(Page::Profiles);
         self.load_profile();
-        self.status = format!(
-            "{} {}: {}",
-            tr(vi, "Đã gắn hàng", "Assigned row"),
-            row + 1,
-            PRESETS[pi].label(vi)
-        );
+        self.status = if vi {
+            format!("Đã thêm {}", PRESETS[pi].label(vi))
+        } else {
+            format!("Added {}", PRESETS[pi].label(vi))
+        };
         self.status_ok = true;
         self.focus_edit(self.rlabel[row]);
     }
@@ -1079,6 +1269,7 @@ impl Studio {
         self.focused = None;
         self.hint = "";
         self.kf = Some(it);
+        self.lift_to_focus();
         if let Item::ProfSel(i) = it {
             self.list_top = scroll_into_view(self.list_top, i, LIST_ROWS);
         }
@@ -1094,6 +1285,9 @@ impl Studio {
         match self.page {
             Page::Wheel => {
                 v.extend((0..8).map(|i| Stop::It(Sector(i))));
+                if self.usage.total() > 0 {
+                    v.push(Stop::It(UsageClear));
+                }
                 v.push(Stop::It(Flick));
                 v.push(Stop::It(WheelReset));
             }
@@ -1125,7 +1319,7 @@ impl Studio {
                 }
                 v.push(Stop::Edit(self.pname));
                 v.push(Stop::Edit(self.papps));
-                for i in 0..ROWS {
+                for i in 0..self.shown_rows() {
                     v.push(Stop::Edit(self.rlabel[i]));
                     v.push(Stop::It(RowSlot(i)));
                     v.push(Stop::It(RowKind(i)));
@@ -1326,17 +1520,22 @@ impl Studio {
     fn preview_text(&self) -> String {
         let vi = self.vi();
         match actions::submit_preview(&self.cfg) {
-            Some(n) => format!("→ {n}.pdf"),
+            Some(n) if vi => format!("Bài nộp sẽ tên là {n}.pdf"),
+            Some(n) => format!("Your file becomes {n}.pdf"),
             None => tr(
                 vi,
-                "→ Nhập MSSV để xem trước tên file",
-                "→ Enter your ID to preview",
+                "Nhập mã số để xem thử tên file",
+                "Add your ID to preview the name",
             )
             .to_string(),
         }
     }
 
     // ── Vẽ ──
+
+    fn down(&self, it: Item) -> bool {
+        self.pressed == Some(it)
+    }
 
     fn segment<const N: usize>(
         &self,
@@ -1350,94 +1549,110 @@ impl Studio {
         gdi::round_rect(
             dc,
             outer,
-            self.px(10.0),
-            Some(theme::CARD),
-            theme::BORDER,
+            self.px(20.0),
+            Some(theme::card()),
+            theme::line(),
             1,
         );
         for i in 0..N {
             let r = gdi::inflate(rects[i], -self.px(3.0));
-            if i == selected {
-                gdi::round_rect(
-                    dc,
-                    r,
-                    self.px(8.0),
-                    Some(CANVAS.mix(theme::highlight(), 0.22)),
-                    theme::highlight(),
-                    1,
-                );
+            let (fill, fg) = if i == selected {
+                (Some(theme::enamel()), theme::ON_ENAMEL)
             } else if hot[i] {
-                gdi::round_rect(dc, r, self.px(8.0), Some(theme::BORDER), theme::BORDER, 1);
-            }
-            let fg = if i == selected {
-                Rgba::hex(0xffffff, 1.0)
+                (Some(theme::hover()), theme::ink())
             } else {
-                theme::FG_MUTED
+                (None, theme::muted())
             };
-            gdi::text(
-                dc,
-                labels[i],
-                rects[i],
-                self.font_small,
-                fg,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
-            );
+            if let Some(f) = fill {
+                gdi::round_rect(dc, r, self.px(15.0), Some(f), f, 1);
+            }
+            let f = if i == selected {
+                self.font_bold
+            } else {
+                self.font
+            };
+            gdi::text(dc, labels[i], rects[i], f, fg, ONE_LINE | DT_CENTER);
         }
     }
 
-    fn button(&self, dc: HDC, r: RECT, label: &str, primary: bool, hot: bool) {
-        let (fill, border, fg) = if primary {
-            let fill = theme::highlight().mix(TEXT, if hot { 0.28 } else { 0.0 });
-            (fill, fill, BAR)
+    /// Nút bấm. Nút chính là men màu, nút phụ là men trắng có viền; ấn xuống thì lún nhẹ.
+    fn button(&self, dc: HDC, mut r: RECT, label: &str, primary: bool, it: Item) {
+        let hot = self.hover == Some(it);
+        let (mut fill, border, fg) = if primary {
+            let e = theme::enamel();
+            (if hot { e.mix(NAVY, 0.18) } else { e }, e, theme::ON_ENAMEL)
         } else {
-            let fill = if hot { theme::BORDER } else { theme::CARD };
-            (fill, theme::BORDER, theme::FG)
+            let fill = if hot { theme::hover() } else { theme::card() };
+            (fill, theme::line(), theme::ink())
         };
-        gdi::round_rect(dc, r, self.px(8.0), Some(fill), border, 1);
-        gdi::text(
-            dc,
-            label,
-            r,
-            if primary { self.font_bold } else { self.font },
-            fg,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-        );
+        if self.down(it) {
+            fill = fill.mix(NAVY, 0.16);
+            let d = self.px(1.0);
+            r = gdi::rect(r.left + d, r.top + d, r.right - d, r.bottom - d);
+        }
+        gdi::round_rect(dc, r, self.px(20.0), Some(fill), border, 1);
+        let f = if primary { self.font_bold } else { self.font };
+        gdi::text(dc, label, r, f, fg, ONE_LINE | DT_CENTER);
     }
 
-    /// Nút phụ có thể bị vô hiệu (chữ mờ, không đổi màu khi rê chuột).
-    fn button_ex(&self, dc: HDC, r: RECT, label: &str, hot: bool, enabled: bool) {
+    /// Nút phụ có thể bị khóa: chữ mờ, không nền, không đổi màu khi rê chuột.
+    fn button_ex(&self, dc: HDC, r: RECT, label: &str, it: Item, enabled: bool) {
         if enabled {
-            return self.button(dc, r, label, false, hot);
+            return self.button(dc, r, label, false, it);
         }
-        gdi::round_rect(dc, r, self.px(8.0), Some(theme::BG), theme::BORDER, 1);
+        gdi::round_rect(
+            dc,
+            r,
+            self.px(20.0),
+            None,
+            theme::line().mix(theme::paper(), 0.5),
+            1,
+        );
         gdi::text(
             dc,
             label,
             r,
-            self.font_small,
-            theme::FG_MUTED,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            self.font,
+            theme::muted(),
+            ONE_LINE | DT_CENTER,
         );
     }
 
-    /// Link chữ ở chân trang (Mở config.json / Nhập / Xuất / Quay lại).
-    fn link(&self, dc: HDC, r: RECT, label: &str, it: Item) {
-        let fg = if self.hover == Some(it) {
-            theme::highlight()
+    /// Nút mũi tên lên / xuống, vẽ bằng nét để không phụ thuộc font.
+    fn arrow(&self, dc: HDC, r: RECT, up: bool, it: Item, enabled: bool) {
+        self.button_ex(dc, r, "", it, enabled);
+        let c = if enabled {
+            theme::ink()
         } else {
-            theme::FG_MUTED
+            theme::muted()
         };
         gdi::text(
             dc,
-            label,
+            if up { "\u{E70E}" } else { "\u{E70D}" },
             r,
-            self.font_small,
-            fg,
-            DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS | DT_LEFT,
+            self.font_icon,
+            c,
+            ONE_LINE | DT_CENTER,
         );
     }
 
-    /// Khung của mục (để vẽ viền focus bàn phím).
+    /// Chữ bấm được ở chân trang.
+    fn link(&self, dc: HDC, r: RECT, label: &str, it: Item) {
+        let hot = self.hover == Some(it);
+        let fg = if hot {
+            theme::enamel_ink()
+        } else {
+            theme::ink()
+        };
+        gdi::text(dc, label, r, self.font, fg, ONE_LINE | DT_LEFT);
+        let m = gdi::measure(dc, label, r, self.font, ONE_LINE);
+        let y = (r.top + r.bottom) / 2 + self.px(9.0);
+        let c = if hot { fg } else { theme::line() };
+        let right = (r.left + m.right - m.left).min(r.right);
+        gdi::fill(dc, gdi::rect(r.left, y, right, y + self.px(1.0).max(1)), c);
+    }
+
+    /// Khung của mục (để vẽ viền focus bàn phím). Miếng bánh tự nhô ra nên không cần khung.
     fn item_rect(&self, it: Item) -> Option<RECT> {
         let l = &self.lay;
         Some(match it {
@@ -1450,8 +1665,9 @@ impl Studio {
             Item::Cancel => l.cancel,
             Item::OpenJson | Item::WheelReset => l.open_json,
             Item::Close => l.close,
-            Item::Sector(i) => l.sectors[i],
+            Item::Sector(_) => return None,
             Item::Flick => l.flick,
+            Item::UsageClear => l.usage_clear,
             Item::Tab(Page::Wheel) => l.tabs[3],
             Item::Tab(Page::General) => l.tabs[0],
             Item::Tab(Page::History) => l.tabs[2],
@@ -1488,288 +1704,284 @@ impl Studio {
         let ty = t + (h - th) * top as i32 / (total - rows) as i32;
         gdi::round_rect(
             dc,
-            gdi::rect(x, ty, x + self.px(3.0), ty + th),
-            self.px(3.0),
-            Some(theme::FG_MUTED),
-            theme::FG_MUTED,
+            gdi::rect(x, ty, x + self.px(4.0), ty + th),
+            self.px(4.0),
+            Some(theme::line()),
+            theme::line(),
             1,
         );
     }
 
+    /// Dòng đang chọn trong danh sách = men màu, đang trỏ = nền nhạt. Trả màu chữ.
+    fn list_row(&self, dc: HDC, r: RECT, on: bool, hot: bool) -> Rgba {
+        if on || hot {
+            let f = if on { theme::enamel() } else { theme::hover() };
+            gdi::round_rect(dc, r, self.px(16.0), Some(f), f, 1);
+        }
+        if on {
+            theme::ON_ENAMEL
+        } else {
+            theme::ink()
+        }
+    }
+
+    /// Thanh trên cùng: men màu có đốm trắng, giống đồ sắt tráng men.
+    fn paint_header(&self, dc: HDC, client: RECT) {
+        let l = &self.lay;
+        let band = gdi::rect(0, 0, client.right, l.tabs[0].bottom);
+        let enamel = theme::enamel();
+        gdi::fill(dc, band, enamel);
+        // Đốm men: vị trí cố định, sinh từ một dãy số giả ngẫu nhiên.
+        let mut seed = 0x02f6_e2b1u32;
+        let mut next = |n: i32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed % n.max(1) as u32) as i32
+        };
+        for _ in 0..130 {
+            let (x, y) = (next(W as i32), next(89));
+            let d = 1 + next(3);
+            let soft = 0.14 + next(34) as f32 / 100.0;
+            // Chừa chữ ra cho dễ đọc.
+            if (10..42).contains(&y) && !(190..=610).contains(&x) {
+                continue;
+            }
+            let in_tab = |i: usize| (x - (PAD + (i as f32 + 0.5) * 168.0) as i32).abs() < 52;
+            if y > 56 && (0..4).any(in_tab) {
+                continue;
+            }
+            let (x, y) = (self.px(x as f32), self.px(y as f32));
+            let d = self.px(d as f32).max(1);
+            let c = theme::ON_ENAMEL.with_alpha(soft);
+            gdi::round_rect(dc, gdi::rect(x, y, x + d, y + d), d, Some(c), c, 1);
+        }
+
+        let y = (l.title.top + l.title.bottom - self.logo.0 as i32) / 2;
+        gdi::image(dc, self.px(PAD), y, &self.logo);
+        gdi::text(
+            dc,
+            "PieWheel",
+            l.title,
+            self.font_title,
+            theme::ON_ENAMEL,
+            ONE_LINE,
+        );
+        let mut vr = l.title;
+        vr.right = l.close.left - self.px(10.0);
+        gdi::text(
+            dc,
+            env!("CARGO_PKG_VERSION"),
+            vr,
+            self.font_small,
+            theme::ON_ENAMEL,
+            ONE_LINE | DT_RIGHT,
+        );
+        if self.hover == Some(Item::Close) {
+            let f = theme::ON_ENAMEL;
+            gdi::round_rect(dc, l.close, self.px(16.0), Some(f), f, 1);
+        }
+        gdi::text(
+            dc,
+            theme::CLOSE_ICON,
+            l.close,
+            self.font_icon,
+            if self.hover == Some(Item::Close) {
+                enamel
+            } else {
+                theme::ON_ENAMEL
+            },
+            ONE_LINE | DT_CENTER,
+        );
+        self.paint_tabs(dc);
+    }
+
     fn paint_tabs(&self, dc: HDC) {
         let vi = self.vi();
-        let items = [
-            ("\u{E713}", tr(vi, "Chung", "General")),
-            ("\u{E77B}", "Profiles"),
-            (
-                theme::slot_icon(Slot::History),
-                tr(vi, "Lịch sử", "History"),
-            ),
-            ("\u{E9D2}", tr(vi, "Bố cục", "Wheel")),
+        let names = [
+            tr(vi, "Chung", "General"),
+            tr(vi, "Thực đơn", "Menus"),
+            tr(vi, "Đã nộp", "Handed in"),
+            tr(vi, "Xếp bánh", "The pie"),
         ];
-        let flags = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
         let selected = if self.page == Page::Library {
             Page::Profiles
         } else {
             self.page
         };
-        let accent = theme::highlight();
-        for ((page, r), (icon, label)) in TABS.into_iter().zip(self.lay.tabs).zip(items) {
+        for ((page, r), label) in TABS.into_iter().zip(self.lay.tabs).zip(names) {
             let on = selected == page;
-            let hot = self.hover == Some(Item::Tab(page));
-            if on || hot {
-                let fill = if on { BAR.mix(accent, 0.16) } else { theme::BG };
-                gdi::fill(dc, r, fill);
-            }
-            if on {
-                gdi::fill(
-                    dc,
-                    gdi::rect(r.left, r.bottom - self.px(3.0), r.right, r.bottom),
-                    accent,
-                );
-            }
-            let measure = gdi::measure(dc, label, r, self.font_bold, flags);
-            let x = (r.left + r.right - (measure.right - measure.left) - self.px(26.0)) / 2;
-            let glyph = gdi::rect(x, r.top, x + self.px(18.0), r.bottom);
-            let name = gdi::rect(x + self.px(26.0), r.top, r.right, r.bottom);
-            gdi::text(
-                dc,
-                icon,
-                glyph,
-                self.font_icon,
-                if on { accent } else { theme::FG_MUTED },
-                flags | DT_CENTER,
+            let r = gdi::rect(
+                r.left + self.px(3.0),
+                r.top + self.px(4.0),
+                r.right - self.px(3.0),
+                r.bottom,
             );
-            gdi::text(
-                dc,
-                label,
-                name,
-                self.font_bold,
-                if on || hot { TEXT } else { theme::FG_MUTED },
-                flags,
-            );
+            if on || self.hover == Some(Item::Tab(page)) {
+                let f = if on {
+                    theme::paper()
+                } else {
+                    theme::enamel().mix(NAVY, 0.22)
+                };
+                gdi::round_rect(dc, r, self.px(20.0), Some(f), f, 1);
+                // Tab đang mở liền với thân cửa sổ.
+                let foot = gdi::rect(r.left, r.bottom - self.px(12.0), r.right, r.bottom);
+                gdi::fill(dc, foot, f);
+            }
+            let fg = if on { theme::ink() } else { theme::ON_ENAMEL };
+            gdi::text(dc, label, r, self.font_tab, fg, ONE_LINE | DT_CENTER);
         }
     }
 
-    fn paint_wheel(&self, dc: HDC) {
-        let l = &self.lay;
-        let vi = self.vi();
-        let flags = DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
-        let heading = gdi::union(l.sections[0].0, l.sections[1].0);
-        let selected = self.dragging_sector().or(self.wheel_selected);
-        let title = if let Some(i) = selected {
-            let name = theme::slot_label(Slot::ALL[self.cfg.wheel_order[i]], vi);
-            format!(
-                "{} · {}",
-                name,
-                tr(vi, "Chọn cánh đổi chỗ", "Choose a sector to swap")
-            )
-        } else {
-            tr(
-                vi,
-                "Kéo thả hoặc chọn hai cánh để đổi chỗ",
-                "Drag or select two sectors to swap",
-            )
-            .into()
+    /// Miếng đang được nói tới ở cột phải: đang kéo, đang chọn, đang trỏ, hoặc bàn phím.
+    fn focus_slice(&self) -> Option<usize> {
+        let of = |it: Option<Item>| match it {
+            Some(Item::Sector(i)) => Some(i),
+            _ => None,
         };
+        self.dragging_sector()
+            .or(of(self.hover))
+            .or(of(self.kf))
+            .or(self.wheel_selected)
+    }
+
+    fn paint_wheel(&self, dc: HDC) {
+        let vi = self.vi();
+        let l = &self.lay;
+        // Cột phải: nói về miếng đang trỏ, hoặc cách xếp bánh.
+        let picked = self.dragging_sector().or(self.wheel_selected);
+        let slot = self
+            .focus_slice()
+            .map(|i| Slot::ALL[self.cfg.wheel_order[i]]);
+        let title = slot.map_or(tr(vi, "Xếp lại cái bánh", "Rearrange the pie"), |s| {
+            theme::slot_label(s, vi)
+        });
         gdi::text(
             dc,
-            &title,
-            heading,
-            self.font_bold,
-            if selected.is_some() {
-                theme::highlight()
+            title,
+            l.about_title,
+            self.font_title,
+            theme::ink(),
+            ONE_LINE,
+        );
+        let mut body = match slot {
+            Some(s) => {
+                let mut t = slice_about(s, vi).to_string();
+                let more: Vec<String> = subs::items_for(s, crate::context::AppKind::Explorer, vi)
+                    .into_iter()
+                    .map(|i| i.label)
+                    .collect();
+                if !more.is_empty() {
+                    t.push_str("\n\n");
+                    t.push_str(tr(
+                        vi,
+                        "Giữ yên một chút để có thêm: ",
+                        "Pause on it for more: ",
+                    ));
+                    t.push_str(&more.join(", "));
+                    t.push('.');
+                }
+                t.push_str("\n\n");
+                let n = self.usage.count(s);
+                t.push_str(&match (n, vi) {
+                    (0, true) => "Bạn chưa chọn miếng này lần nào.".into(),
+                    (0, false) => "You haven't chosen this slice yet.".to_string(),
+                    (_, true) => format!("Bạn đã chọn miếng này {n} lần."),
+                    (1, false) => "You've chosen this slice once.".into(),
+                    (_, false) => format!("You've chosen this slice {n} times."),
+                });
+                t
+            }
+            None => {
+                let mut t = tr(
+                    vi,
+                    "Kéo một miếng sang chỗ khác để hai miếng đổi chỗ cho nhau. Con số trên miếng cũng là phím bấm: mở bánh rồi gõ số là chọn được ngay, gõ 0 để làm lại việc vừa rồi.",
+                    "Drag a slice onto another to swap them. The number on a slice is also its key: open the pie and press it to choose, or press 0 to repeat the last thing you did.",
+                )
+                .to_string();
+                if let Some(best) = self.usage.favourite() {
+                    let (n, name) = (self.usage.total(), theme::slot_label(best, vi));
+                    let k = self.usage.count(best);
+                    t.push_str("\n\n");
+                    t.push_str(&if vi {
+                        format!("Bạn đã chọn {n} lần, nhiều nhất là {name} ({k} lần).")
+                    } else {
+                        format!("{n} slices chosen so far, mostly {name} ({k}).")
+                    });
+                }
+                t
+            }
+        };
+        if let Some(p) = picked {
+            let name = theme::slot_label(Slot::ALL[self.cfg.wheel_order[p]], vi);
+            body = if vi {
+                format!("Đang cầm miếng {name}. Chọn chỗ mới để đặt xuống, Esc để thôi.")
             } else {
-                TEXT
-            },
-            flags | DT_CENTER,
-        );
-        for (i, &index) in self.cfg.wheel_order.iter().enumerate() {
-            let slot = Slot::ALL[index];
-            let tone = theme::slot_color(slot);
-            let r = l.sectors[i];
-            let on = selected == Some(i);
-            let hot = self.hover == Some(Item::Sector(i));
-            let fill = CANVAS.mix(
-                tone,
-                if on {
-                    0.32
-                } else if hot {
-                    0.22
-                } else {
-                    0.1
-                },
-            );
-            let edge = if on || hot { tone } else { fill.mix(tone, 0.3) };
-            gdi::round_rect(
-                dc,
-                r,
-                self.px(14.0),
-                Some(fill),
-                edge,
-                if on { self.px(2.0) } else { 1 },
-            );
-            let number = gdi::rect(
-                r.left + self.px(6.0),
-                r.top,
-                r.left + self.px(24.0),
-                r.bottom,
-            );
-            let icon = gdi::rect(number.right, r.top, number.right + self.px(24.0), r.bottom);
-            let label = gdi::rect(
-                icon.right + self.px(4.0),
-                r.top,
-                r.right - self.px(4.0),
-                r.bottom,
-            );
-            gdi::text(
-                dc,
-                &(i + 1).to_string(),
-                number,
-                self.font_bold,
-                tone,
-                flags | DT_CENTER,
-            );
-            gdi::text(
-                dc,
-                theme::slot_icon(slot),
-                icon,
-                self.font_icon,
-                tone,
-                flags | DT_CENTER,
-            );
-            gdi::text(
-                dc,
-                theme::slot_label(slot, vi),
-                label,
-                self.font_small,
-                TEXT,
-                flags | DT_END_ELLIPSIS,
-            );
+                format!("Holding {name}. Choose its new place, or press Esc to put it back.")
+            };
         }
-        let center_y = (l.sectors[2].top + l.sectors[2].bottom) / 2;
-        let x = self.px(W / 2.0);
-        for (position, &slot_index) in self.cfg.wheel_order.iter().enumerate() {
-            let slot = Slot::ALL[position];
-            let (dx, dy) = geometry::polar(0.0, 0.0, 45.0, slot.angle());
-            let cx = x + self.px(dx);
-            let cy = center_y + self.px(dy);
-            let size = self.px(
-                if self.hover == Some(Item::Sector(position)) || selected == Some(position) {
-                    10.0
-                } else {
-                    6.0
-                },
-            );
-            let dot = gdi::rect(cx - size, cy - size, cx + size, cy + size);
-            let tone = theme::slot_color(Slot::ALL[slot_index]);
-            gdi::round_rect(dc, dot, size * 2, Some(tone), tone, 1);
-        }
-        let center = gdi::rect(
-            x - self.px(22.0),
-            center_y - self.px(22.0),
-            x + self.px(22.0),
-            center_y + self.px(22.0),
-        );
         gdi::text(
             dc,
-            theme::CANCEL_ICON,
-            center,
-            self.font_icon,
-            theme::FG_MUTED,
-            flags | DT_CENTER,
+            &body,
+            l.about,
+            self.font,
+            theme::ink(),
+            DT_WORDBREAK | DT_NOPREFIX,
         );
+        if self.usage.total() > 0 {
+            self.link(
+                dc,
+                l.usage_clear,
+                tr(vi, "Xóa số lần đã đếm", "Clear these counts"),
+                Item::UsageClear,
+            );
+        }
         self.switch(
             dc,
             l.flick,
-            tr(vi, "Vẩy chuột phải", "Right-button flick"),
+            tr(
+                vi,
+                "Giữ chuột phải rồi vẩy để chọn",
+                "Right-button flick to choose",
+            ),
             self.cfg.right_flick,
             self.hover == Some(Item::Flick),
         );
+
+        // Cái bánh.
+        let (Some(back), Some(art)) = (self.back.as_ref(), self.art.as_ref()) else {
+            return;
+        };
+        let on = picked.map(|p| self.cfg.wheel_order[p]);
+        let view = pie::WheelView {
+            order: self.cfg.wheel_order,
+            hover: std::array::from_fn(|i| {
+                if on == Some(i) {
+                    1.0
+                } else {
+                    self.lift[i].value
+                }
+            }),
+            labels: std::array::from_fn(|i| theme::slot_label(Slot::ALL[i], vi)),
+            icons: std::array::from_fn(|i| theme::slot_icon(Slot::ALL[i])),
+            carry: self
+                .dragging_sector()
+                .zip(self.carry)
+                .map(|(p, by)| (Slot::ALL[self.cfg.wheel_order[p]], by)),
+            preview: true,
+            ..Default::default()
+        };
+        let (cx, cy, k) = l.pie;
+        if let Err(e) = art.draw(back, cx, cy, k, &view) {
+            crate::log_line(&format!("Vẽ bánh trong cài đặt: {e}"));
+        }
     }
 
     fn paint(&self, dc: HDC, client: RECT) {
         let vi = self.vi();
         let l = &self.lay;
-        let flags = DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS;
-        gdi::fill(dc, client, CANVAS);
-        let header = gdi::rect(0, 0, client.right, l.tabs[0].bottom);
-        gdi::fill(dc, header, BAR);
-        gdi::fill(
-            dc,
-            gdi::rect(0, l.separator.top, client.right, client.bottom),
-            BAR,
-        );
-
-        // Tiêu đề + phiên bản.
-        let mark = gdi::rect(
-            self.px(PAD),
-            l.title.top,
-            l.title.left - self.px(10.0),
-            l.title.bottom,
-        );
-        gdi::text(
-            dc,
-            "\u{E9D2}",
-            mark,
-            self.font_icon,
-            theme::highlight(),
-            flags | DT_CENTER,
-        );
-        gdi::text(dc, "PieWheel Studio", l.title, self.font_title, TEXT, flags);
-        let ver = format!("v{}", env!("CARGO_PKG_VERSION"));
-        let mut vr = l.title;
-        vr.right = l.close.left - self.px(8.0);
-        gdi::text(
-            dc,
-            &ver,
-            vr,
-            self.font_small,
-            theme::FG_MUTED,
-            flags | DT_RIGHT,
-        );
-        let close_hot = self.hover == Some(Item::Close);
-        if close_hot {
-            gdi::round_rect(
-                dc,
-                l.close,
-                self.px(8.0),
-                Some(theme::DANGER),
-                theme::DANGER,
-                1,
-            );
-        }
-        gdi::text(
-            dc,
-            "✕",
-            l.close,
-            self.font,
-            if close_hot {
-                Rgba::hex(0xffffff, 1.0)
-            } else {
-                theme::FG_MUTED
-            },
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-        );
-
-        self.paint_tabs(dc);
-        let divider = match self.page {
-            Page::General => Some(self.px(W / 2.0)),
-            Page::Profiles | Page::Library => Some((l.prof_rows[0].right + l.pname_label.left) / 2),
-            _ => None,
-        };
-        if let Some(x) = divider {
-            gdi::fill(
-                dc,
-                gdi::rect(
-                    x,
-                    l.sections[0].0.top,
-                    x + 1,
-                    l.separator.top - self.px(8.0),
-                ),
-                theme::BORDER,
-            );
-        }
+        gdi::fill(dc, client, theme::paper());
+        self.paint_header(dc, client);
         match self.page {
             Page::Wheel => self.paint_wheel(dc),
             Page::History => self.paint_history(dc),
@@ -1778,42 +1990,34 @@ impl Studio {
                 self.paint_profile_list(dc);
                 self.paint_profiles(dc);
             }
-            Page::Library => {
-                self.paint_library(dc);
-            }
+            Page::Library => self.paint_library(dc),
         }
 
         // Chân trang.
-        gdi::fill(dc, l.separator, theme::BORDER);
         match self.page {
             Page::Wheel => self.link(
                 dc,
                 l.open_json,
-                tr(vi, "Đặt lại thứ tự", "Reset order"),
+                tr(vi, "Xếp lại như ban đầu", "Original order"),
                 Item::WheelReset,
             ),
             Page::General => self.link(
                 dc,
                 l.open_json,
-                tr(vi, "Mở config.json…", "Open config.json…"),
+                tr(vi, "Mở file cài đặt", "Open settings file"),
                 Item::OpenJson,
             ),
             Page::Profiles => {
-                self.link(dc, l.import, tr(vi, "Nhập…", "Import…"), Item::Import);
-                self.link(dc, l.export, tr(vi, "Xuất…", "Export…"), Item::Export);
+                self.link(dc, l.import, tr(vi, "Nhập", "Import"), Item::Import);
+                self.link(dc, l.export, tr(vi, "Xuất", "Export"), Item::Export);
             }
             Page::History => self.link(
                 dc,
                 l.open_json,
-                tr(vi, "Mở file nhật ký…", "Open log file…"),
+                tr(vi, "Mở file nhật ký", "Open the log file"),
                 Item::HistLog,
             ),
-            Page::Library => self.link(
-                dc,
-                l.lib_back,
-                tr(vi, "← Quay lại (Esc)", "← Back (Esc)"),
-                Item::LibBack,
-            ),
+            Page::Library => self.link(dc, l.lib_back, tr(vi, "Quay lại", "Back"), Item::LibBack),
         }
         let hover_hint = self
             .hover
@@ -1821,62 +2025,59 @@ impl Studio {
             .or_else(|| self.kf.and_then(|it| item_hint(it, vi)));
         let (msg, fg) = if !self.status.is_empty() {
             let c = if self.status_ok {
-                theme::highlight()
+                theme::enamel_ink()
             } else {
-                theme::DANGER.mix(TEXT, 0.3)
+                theme::danger()
             };
             (self.status.as_str(), c)
         } else {
-            (hover_hint.unwrap_or(self.hint), theme::FG_MUTED)
+            (hover_hint.unwrap_or(self.hint), theme::muted())
         };
-        gdi::text(dc, msg, l.status, self.font_small, fg, flags);
-        self.button(
-            dc,
-            l.cancel,
-            tr(vi, "Hủy", "Cancel"),
-            false,
-            self.hover == Some(Item::Cancel),
-        );
-        self.button(
-            dc,
-            l.save,
-            tr(vi, "Lưu", "Save"),
-            true,
-            self.hover == Some(Item::Save),
-        );
+        gdi::text(dc, msg, l.status, self.font_small, fg, ONE_LINE);
+        self.button(dc, l.cancel, tr(vi, "Hủy", "Cancel"), false, Item::Cancel);
+        self.button(dc, l.save, tr(vi, "Lưu", "Save"), true, Item::Save);
 
-        // Viền focus bàn phím (chỉ khi Studio đang giữ focus, không phải ô nhập).
-        if let Some(r) = self.kf.and_then(|it| self.item_rect(it)) {
+        // Viền focus bàn phím (chỉ khi cửa sổ đang giữ focus, không phải ô nhập).
+        if let Some((it, r)) = self.kf.and_then(|it| Some((it, self.item_rect(it)?))) {
             if unsafe { GetFocus() } == self.hwnd {
-                gdi::round_rect(
-                    dc,
-                    gdi::inflate(r, self.px(2.0)),
-                    self.px(10.0),
-                    None,
-                    theme::highlight(),
-                    self.px(2.0).max(2),
-                );
+                let c = if matches!(it, Item::Tab(_)) {
+                    theme::ON_ENAMEL
+                } else {
+                    theme::ink()
+                };
+                let r = if matches!(it, Item::Tab(_)) {
+                    r
+                } else {
+                    gdi::inflate(r, self.px(3.0))
+                };
+                gdi::round_rect(dc, r, self.px(22.0), None, c, self.px(2.0).max(2));
             }
         }
     }
 
     fn switch(&self, dc: HDC, r: RECT, label: &str, on: bool, hot: bool) {
         if hot {
-            gdi::round_rect(dc, r, self.px(10.0), Some(theme::CARD), theme::CARD, 1);
+            gdi::round_rect(
+                dc,
+                r,
+                self.px(16.0),
+                Some(theme::hover()),
+                theme::hover(),
+                1,
+            );
         }
-        let (sw, sh, pad) = (self.px(38.0), self.px(20.0), self.px(3.0));
-        let sx = r.right - self.px(10.0) - sw;
+        let (sw, sh, pad) = (self.px(40.0), self.px(22.0), self.px(3.0));
+        let sx = r.right - self.px(8.0) - sw;
         let sy = r.top + (r.bottom - r.top - sh) / 2;
-        let text = gdi::rect(r.left + self.px(10.0), r.top, sx - self.px(8.0), r.bottom);
-        let flags = DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS;
-        gdi::text(dc, label, text, self.font, TEXT, flags);
-        let pill = gdi::rect(sx, sy, sx + sw, sy + sh);
+        let text = gdi::rect(r.left + self.px(8.0), r.top, sx - self.px(8.0), r.bottom);
+        gdi::text(dc, label, text, self.font, theme::ink(), ONE_LINE);
         let (fill, border, knob) = if on {
-            (theme::highlight(), theme::highlight(), BAR)
+            (theme::enamel(), theme::enamel(), theme::ON_ENAMEL)
         } else {
-            (theme::CARD, theme::FG_MUTED, theme::FG_MUTED)
+            (theme::card(), theme::line(), theme::line())
         };
-        gdi::round_rect(dc, pill, sh, Some(fill), border, 1);
+        let groove = gdi::rect(sx, sy, sx + sw, sy + sh);
+        gdi::round_rect(dc, groove, sh, Some(fill), border, self.px(1.5).max(1));
         let d = sh - 2 * pad;
         let x = if on { sx + sw - pad - d } else { sx + pad };
         let dot = gdi::rect(x, sy + pad, x + d, sy + pad + d);
@@ -1886,28 +2087,15 @@ impl Studio {
     fn paint_general(&self, dc: HDC) {
         let vi = self.vi();
         let l = &self.lay;
-        let flags = DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS;
-        for ((r, v, e), icon) in l.sections.iter().zip(["\u{E898}", "\u{E765}", "\u{E713}"]) {
-            let mut glyph = *r;
-            glyph.right = r.left + self.px(20.0);
-            let mut title = *r;
-            title.left += self.px(28.0);
-            gdi::text(
-                dc,
-                icon,
-                glyph,
-                self.font_icon,
-                theme::highlight(),
-                flags | DT_CENTER,
-            );
-            gdi::text(dc, tr(vi, v, e), title, self.font_bold, TEXT, flags);
+        for (r, v, e) in &l.sections {
+            gdi::text(dc, tr(vi, v, e), *r, self.font_head, theme::ink(), ONE_LINE);
         }
 
         // Ô nhập (EDIT con nằm bên trong, viền vẽ ở đây).
         let names = [
-            tr(vi, "MSSV", "Student ID"),
+            tr(vi, "Mã số sinh viên", "Student ID"),
             tr(vi, "Họ tên", "Full name"),
-            tr(vi, "Mẫu tên file", "File name template"),
+            tr(vi, "Tên file khi nộp", "File name to hand in"),
         ];
         for i in 0..3 {
             gdi::text(
@@ -1915,43 +2103,47 @@ impl Studio {
                 names[i],
                 l.field_labels[i],
                 self.font_small,
-                theme::FG,
-                flags,
+                theme::ink(),
+                ONE_LINE,
             );
             self.field(dc, l.fields[i], ID_EDIT[i]);
         }
         gdi::text(
             dc,
-            "{MSSV} {HoTen} {HoTenCoDau} {ThuMuc} {N}",
+            &self.preview_text(),
             l.hint,
-            self.font_small,
-            theme::FG_MUTED,
-            flags,
+            self.font_bold,
+            theme::enamel_ink(),
+            ONE_LINE,
         );
         gdi::text(
             dc,
-            &self.preview_text(),
+            tr(
+                vi,
+                "Ghép từ {MSSV} {HoTen} {HoTenCoDau} {ThuMuc} {N}",
+                "Mix {MSSV} {HoTen} {HoTenCoDau} {ThuMuc} {N}",
+            ),
             l.preview,
-            self.font,
-            theme::highlight(),
-            flags,
+            self.font_small,
+            theme::muted(),
+            ONE_LINE,
         );
 
         gdi::text(
             dc,
-            tr(vi, "Khi nộp", "On submit"),
+            tr(vi, "Khi nộp", "When handing in"),
             l.mode_label,
             self.font_small,
-            theme::FG,
-            flags,
+            theme::ink(),
+            ONE_LINE,
         );
         let mode = (self.cfg.submit_mode == SubmitMode::Copy) as usize;
         self.segment(
             dc,
             &l.modes,
             [
-                tr(vi, "Đổi tên + _DaNop", "Rename + _DaNop"),
-                tr(vi, "Bản sao → NopBai", "Copy → NopBai"),
+                tr(vi, "Đổi tên file", "Rename it"),
+                tr(vi, "Tạo bản sao", "Make a copy"),
             ],
             mode,
             [
@@ -1960,7 +2152,6 @@ impl Studio {
             ],
         );
 
-        // Công tắc.
         for (t, r) in &l.toggles {
             let hot = self.hover == Some(Item::Toggle(*t));
             self.switch(dc, *r, tog_label(*t, vi), self.toggle_value(*t), hot);
@@ -1971,12 +2162,12 @@ impl Studio {
             tr(vi, "Ngôn ngữ", "Language"),
             {
                 let mut r = l.lang_label;
-                r.left += self.px(10.0);
+                r.left += self.px(8.0);
                 r
             },
-            self.font_small,
-            theme::FG,
-            flags,
+            self.font,
+            theme::ink(),
+            ONE_LINE,
         );
         self.segment(
             dc,
@@ -1991,153 +2182,129 @@ impl Studio {
         self.paint_accents(dc);
     }
 
-    /// Hàng chấm màu nhấn: "A" (Tự động theo Island) + 8 màu như Dynamic Island.
+    /// Hàng đĩa men nhỏ để chọn màu: "A" (tự động theo Dynamic Island) + 8 màu.
     fn paint_accents(&self, dc: HDC) {
         let l = &self.lay;
-        let vi = self.vi();
         gdi::text(
             dc,
-            tr(vi, "Màu nhấn", "Accent color"),
+            tr(self.vi(), "Màu men của đĩa", "Dish colour"),
             l.accent_label,
             self.font_small,
-            theme::FG,
-            DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_LEFT,
+            theme::ink(),
+            ONE_LINE,
         );
         let cur = accent_index(&self.cfg.accent_color);
         for (i, &r) in l.accents.iter().enumerate() {
             let on = i == cur;
             let hot = self.hover == Some(Item::Accent(i));
-            let shrink = self.px(if on || hot { 1.0 } else { 3.0 });
-            let dot = gdi::inflate(r, -shrink);
-            let d = dot.right - dot.left;
-            if i == 0 {
-                // Tự động: vòng rỗng + chữ A, viền màu Island hiện tại.
-                let ring = if on {
-                    Rgba::hex(0xffffff, 0.95)
-                } else {
-                    theme::FG_MUTED
-                };
-                gdi::round_rect(
-                    dc,
-                    dot,
-                    d,
-                    Some(theme::CARD),
-                    ring,
-                    self.px(if on { 2.0 } else { 1.0 }),
-                );
-                gdi::text(
-                    dc,
-                    "A",
-                    dot,
-                    self.font_bold,
-                    theme::FG,
-                    DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_CENTER,
-                );
+            let dish = gdi::inflate(r, -self.px(if on || hot { 0.0 } else { 2.0 }));
+            let d = dish.right - dish.left;
+            let rim = if i == 0 {
+                theme::line()
             } else {
-                let c = Rgba::hex(theme::ACCENT_PALETTE[i - 1], 1.0);
-                if on {
-                    gdi::round_rect(dc, dot, d, Some(c), Rgba::hex(0xffffff, 0.95), self.px(2.0));
-                } else {
-                    gdi::round_rect(dc, dot, d, Some(c), c, 1);
+                Rgba::hex(
+                    crate::appicon::enamel_rgb(theme::ACCENT_PALETTE[i - 1]),
+                    1.0,
+                )
+            };
+            let white = Rgba::hex(0xffffff, 1.0);
+            gdi::round_rect(dc, dish, d, Some(white), rim, self.px(4.0));
+            if i == 0 {
+                gdi::text(dc, "A", dish, self.font_bold, NAVY, ONE_LINE | DT_CENTER);
+            }
+            if on {
+                // Đĩa đang dùng có bánh ở trong.
+                if i > 0 {
+                    let pie = gdi::inflate(dish, -self.px(7.0));
+                    let crust = Rgba::hex(0xe3a552, 1.0);
+                    let jam = Rgba::hex(0xb81f36, 1.0);
+                    let w = self.px(2.5);
+                    gdi::round_rect(dc, pie, pie.right - pie.left, Some(jam), crust, w);
                 }
+                let ring = gdi::inflate(dish, self.px(3.0));
+                let w = self.px(2.0).max(1);
+                gdi::round_rect(dc, ring, ring.right - ring.left, None, theme::ink(), w);
             }
         }
     }
 
-    /// Ô nhập: khung bo góc (EDIT con nằm bên trong), viền accent khi có focus.
+    /// Ô nhập: khung bo góc (EDIT con nằm bên trong), viền đậm khi có focus.
     fn field(&self, dc: HDC, r: RECT, id: usize) {
         let focused = self.focused == Some(id);
-        let border = if focused {
-            theme::highlight()
+        let (border, w) = if focused {
+            (theme::enamel_ink(), self.px(2.0))
         } else {
-            theme::BORDER
+            (theme::line(), 1)
         };
-        gdi::round_rect(
-            dc,
-            r,
-            self.px(10.0),
-            Some(theme::CARD),
-            border,
-            if focused { self.px(2.0) } else { 1 },
-        );
+        gdi::round_rect(dc, r, self.px(16.0), Some(theme::card()), border, w);
     }
 
-    /// Chip bấm để đổi giá trị (cánh / loại / chọn thư viện).
+    /// Nút nhỏ bấm để đổi giá trị trong bảng.
     fn chip(&self, dc: HDC, r: RECT, label: &str, hot: bool) {
-        let fill = if hot { theme::BORDER } else { theme::CARD };
-        gdi::round_rect(dc, r, self.px(8.0), Some(fill), theme::BORDER, 1);
+        let fill = if hot { theme::hover() } else { theme::card() };
+        gdi::round_rect(dc, r, self.px(16.0), Some(fill), theme::line(), 1);
         gdi::text(
             dc,
             label,
             r,
             self.font_small,
-            theme::FG,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            theme::ink(),
+            ONE_LINE | DT_CENTER,
         );
     }
 
-    /// Nút ★ (hàng thay cánh chính): bật = nền accent, tắt = ☆ mờ.
-    fn star(&self, dc: HDC, r: RECT, on: bool, hot: bool) {
-        let (fill, border, fg, glyph) = if on {
-            (theme::highlight(), theme::highlight(), BAR, "★")
+    /// Ô đánh dấu "thay hẳn miếng bánh".
+    fn check(&self, dc: HDC, r: RECT, on: bool, hot: bool) {
+        let (fill, border) = if on {
+            (theme::enamel(), theme::enamel())
         } else if hot {
-            (theme::BORDER, theme::BORDER, theme::FG, "☆")
+            (theme::hover(), theme::line())
         } else {
-            (theme::CARD, theme::BORDER, theme::FG_MUTED, "☆")
+            (theme::card(), theme::line())
         };
-        gdi::round_rect(dc, r, self.px(8.0), Some(fill), border, 1);
-        gdi::text(
-            dc,
-            glyph,
-            r,
-            self.font_small,
-            fg,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-        );
+        let side = self.px(22.0);
+        let (x, y) = ((r.left + r.right - side) / 2, (r.top + r.bottom - side) / 2);
+        let b = gdi::rect(x, y, x + side, y + side);
+        gdi::round_rect(dc, b, self.px(12.0), Some(fill), border, 1);
+        if on {
+            gdi::text(
+                dc,
+                "\u{E73E}",
+                b,
+                self.font_mark,
+                theme::ON_ENAMEL,
+                ONE_LINE | DT_CENTER,
+            );
+        }
     }
 
-    /// Cột trái: danh sách profile (★ = mặc định khi app không khớp profile nào) + nút.
+    /// Cột trái: danh sách thực đơn + nút.
     fn paint_profile_list(&self, dc: HDC) {
         let vi = self.vi();
         let l = &self.lay;
-        let flags = DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS;
         for (row, r) in l.prof_rows.iter().enumerate() {
             let i = self.list_top + row;
             let Some(p) = self.prof.get(i) else {
                 break;
             };
-            if i == self.sel {
-                gdi::round_rect(
-                    dc,
-                    *r,
-                    self.px(8.0),
-                    Some(CANVAS.mix(theme::highlight(), 0.18)),
-                    theme::highlight(),
-                    1,
-                );
-            } else if self.hover == Some(Item::ProfSel(i)) {
-                gdi::round_rect(dc, *r, self.px(8.0), Some(theme::CARD), theme::CARD, 1);
-            }
+            let on = i == self.sel;
+            let fg = self.list_row(dc, *r, on, self.hover == Some(Item::ProfSel(i)));
             let name = if p.name.trim().is_empty() {
-                tr(vi, "(chưa đặt tên)", "(no name)")
+                tr(vi, "Chưa đặt tên", "No name yet")
             } else {
                 p.name.trim()
             };
             let mut t = *r;
-            t.left += self.px(10.0);
+            t.left += self.px(12.0);
             t.right -= self.px(10.0);
             if i == self.active {
-                gdi::text(
-                    dc,
-                    "★",
-                    t,
-                    self.font_small,
-                    theme::highlight(),
-                    flags | DT_RIGHT,
-                );
-                t.right -= self.px(18.0);
+                let mark = tr(vi, "chính", "main");
+                let c = if on { fg } else { theme::muted() };
+                gdi::text(dc, mark, t, self.font_small, c, ONE_LINE | DT_RIGHT);
+                t.right -= self.px(40.0);
             }
-            gdi::text(dc, name, t, self.font_small, theme::FG, flags);
+            let f = if on { self.font_bold } else { self.font };
+            gdi::text(dc, name, t, f, fg, ONE_LINE);
         }
         self.scrollbar(
             dc,
@@ -2148,33 +2315,32 @@ impl Studio {
             self.list_top,
         );
         let n = self.prof.len();
-        let hot = |it: Item| self.hover == Some(it);
         self.button_ex(
             dc,
             l.prof_add,
-            tr(vi, "+ Thêm", "+ Add"),
-            hot(Item::ProfAdd),
+            tr(vi, "Thêm", "Add"),
+            Item::ProfAdd,
             n < MAX_PROFILES,
         );
         self.button_ex(
             dc,
             l.prof_del,
             tr(vi, "Xóa", "Delete"),
-            hot(Item::ProfDel),
+            Item::ProfDel,
             n > 1,
         );
-        self.button_ex(dc, l.prof_up, "▲", hot(Item::ProfUp), self.sel > 0);
-        self.button_ex(dc, l.prof_down, "▼", hot(Item::ProfDown), self.sel + 1 < n);
+        self.arrow(dc, l.prof_up, true, Item::ProfUp, self.sel > 0);
+        self.arrow(dc, l.prof_down, false, Item::ProfDown, self.sel + 1 < n);
         let is_default = self.sel == self.active;
         self.button_ex(
             dc,
             l.prof_default,
             if is_default {
-                tr(vi, "★ Đang mặc định", "★ Default")
+                tr(vi, "Thực đơn chính", "Main menu")
             } else {
-                tr(vi, "Đặt làm mặc định", "Set as default")
+                tr(vi, "Đặt làm chính", "Make it main")
             },
-            hot(Item::ProfDefault),
+            Item::ProfDefault,
             !is_default,
         );
     }
@@ -2182,94 +2348,80 @@ impl Studio {
     fn paint_profiles(&self, dc: HDC) {
         let vi = self.vi();
         let l = &self.lay;
-        let flags = DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS;
-        gdi::text(
-            dc,
-            tr(vi, "Tên", "Name"),
-            l.pname_label,
-            self.font_small,
-            theme::FG,
-            flags,
-        );
-        self.field(dc, l.pname, ID_PNAME);
-        gdi::text(
-            dc,
-            tr(vi, "Ứng dụng", "Apps"),
-            l.papps_label,
-            self.font_small,
-            theme::FG,
-            flags,
-        );
-        self.field(dc, l.papps, ID_PAPPS);
+        for (r, field, id, name) in [
+            (l.pname_label, l.pname, ID_PNAME, tr(vi, "Tên", "Name")),
+            (
+                l.papps_label,
+                l.papps,
+                ID_PAPPS,
+                tr(vi, "Dùng cho", "Used in"),
+            ),
+        ] {
+            gdi::text(dc, name, r, self.font, theme::ink(), ONE_LINE);
+            self.field(dc, field, id);
+        }
         gdi::text(
             dc,
             tr(
                 vi,
-                "Vd: code.exe, chrome.exe — tự chọn profile này",
-                "e.g. code.exe, chrome.exe — auto-picks this profile",
+                "Tên file chạy, cách nhau bằng dấu phẩy, ví dụ code.exe, chrome.exe",
+                "Program names with commas between them, like code.exe, chrome.exe",
             ),
             l.papps_hint,
             self.font_small,
-            theme::FG_MUTED,
-            flags,
+            theme::muted(),
+            ONE_LINE,
         );
         let heads = [
-            tr(vi, "Tên nút", "Label"),
-            tr(vi, "Cánh", "Slot"),
-            tr(vi, "Loại", "Kind"),
-            tr(vi, "Giá trị", "Value"),
-            "★",
+            tr(vi, "Tên món", "Item"),
+            tr(vi, "Miếng", "Slice"),
+            tr(vi, "Kiểu", "Kind"),
+            tr(vi, "Mở gì, chạy gì", "What it does"),
+            tr(vi, "Thay", "Swap"),
         ];
         for (c, h) in heads.iter().enumerate() {
-            let f = if (1..=4).contains(&c) && c != 3 {
+            let f = if matches!(c, 1 | 2 | 4) {
                 DT_CENTER
             } else {
                 DT_LEFT
             };
-            gdi::text(
-                dc,
-                h,
-                l.row_head[c],
-                self.font_bold,
-                theme::FG_MUTED,
-                flags | f,
-            );
+            let mut r = l.row_head[c];
+            if c == 4 {
+                r = gdi::inflate(r, self.px(6.0));
+            }
+            gdi::text(dc, h, r, self.font_small, theme::muted(), ONE_LINE | f);
         }
         let Some(p) = self.prof.get(self.sel) else {
             return;
         };
         if p.actions.len() > ROWS {
-            let more = format!(
-                "+{} {}",
-                p.actions.len() - ROWS,
-                tr(vi, "hàng trong config", "more in config")
-            );
+            let n = p.actions.len() - ROWS;
+            let more = if vi {
+                format!("còn {n} món nữa trong file cài đặt")
+            } else {
+                format!("{n} more in the settings file")
+            };
             gdi::text(
                 dc,
                 &more,
                 l.row_head[3],
                 self.font_small,
-                theme::FG_MUTED,
-                flags | DT_RIGHT,
+                theme::muted(),
+                ONE_LINE | DT_RIGHT,
             );
         }
-        for i in 0..ROWS {
+        let shown = self.shown_rows();
+        for i in 0..shown {
             let a = &p.actions[i];
             self.field(dc, l.row_label[i], ID_RLABEL + i);
             let r = l.row_slot[i];
             let hot = self.hover == Some(Item::RowSlot(i));
             if let Some(pos) = slot_position(&self.cfg.wheel_order, &a.slot) {
                 let slot = Slot::ALL[self.cfg.wheel_order[pos]];
-                let tone = theme::slot_color(slot);
-                let fill = CANVAS.mix(tone, if hot { 0.22 } else { 0.10 });
-                gdi::round_rect(
-                    dc,
-                    r,
-                    self.px(8.0),
-                    Some(fill),
-                    if hot { tone } else { fill.mix(tone, 0.35) },
-                    1,
-                );
+                let f = theme::filling(slot);
+                let fill = if hot { f.jam.mix(NAVY, 0.15) } else { f.jam };
+                let crust = Rgba::hex(0xe3a552, 1.0);
+                gdi::round_rect(dc, r, self.px(16.0), Some(fill), crust, self.px(2.0));
                 let mid = (r.left + r.right) / 2;
                 gdi::text(
                     dc,
@@ -2278,9 +2430,9 @@ impl Studio {
                         right: mid + self.px(5.0),
                         ..r
                     },
-                    self.font_icon,
-                    tone,
-                    flags | DT_CENTER,
+                    self.font_mark,
+                    f.on,
+                    ONE_LINE | DT_CENTER,
                 );
                 gdi::text(
                     dc,
@@ -2291,8 +2443,8 @@ impl Studio {
                         ..r
                     },
                     self.font_bold,
-                    TEXT,
-                    flags | DT_CENTER,
+                    f.on,
+                    ONE_LINE | DT_CENTER,
                 );
             } else {
                 self.chip(dc, r, "?", hot);
@@ -2304,7 +2456,7 @@ impl Studio {
                 self.hover == Some(Item::RowKind(i)),
             );
             self.field(dc, l.row_value[i], ID_RVALUE + i);
-            self.star(
+            self.check(
                 dc,
                 l.row_main[i],
                 a.main,
@@ -2316,32 +2468,93 @@ impl Studio {
                 dc,
                 "\u{E721}",
                 pick,
-                self.font_icon,
-                theme::highlight(),
-                flags | DT_CENTER,
+                self.font_mark,
+                theme::enamel_ink(),
+                ONE_LINE | DT_CENTER,
             );
         }
-    }
-
-    /// Tab Lịch sử: mỗi dòng = tên đã nộp + giờ, dòng dưới = file gốc.
-    fn paint_history(&self, dc: HDC) {
-        let vi = self.vi();
-        let l = &self.lay;
-        let flags = DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS;
-        if self.hist.is_empty() {
-            let mut r = l.hist_rows[0];
-            r.bottom = l.hist_rows[2].bottom;
+        if shown < ROWS {
+            let r = gdi::rect(
+                l.row_label[shown].left,
+                l.row_label[shown].top + self.px(4.0),
+                l.row_pick[0].right,
+                l.row_label[ROWS - 1].bottom,
+            );
             gdi::text(
                 dc,
                 tr(
                     vi,
-                    "Chưa nộp bài nào — chọn file trong Explorer rồi chọn cánh theo ứng dụng.",
-                    "No submissions yet — select a file in Explorer, then select the app action.",
+                    "Mỗi món hiện thành một thẻ quanh miếng bánh đã chọn. Đánh dấu Thay để món đó chiếm luôn cả miếng. Chưa biết thêm gì? Bấm kính lúp để chọn món có sẵn.",
+                    "Each item shows up as a tag around its slice. Tick Swap to give it the whole slice. Not sure what to add? The magnifier lists ready-made ones.",
                 ),
                 r,
                 self.font_small,
-                theme::FG_MUTED,
-                flags | DT_CENTER,
+                theme::muted(),
+                DT_WORDBREAK | DT_NOPREFIX,
+            );
+        }
+    }
+
+    /// Số hàng đang hiện: các hàng đã điền và thêm một hàng trống, ít nhất 3.
+    fn shown_rows(&self) -> usize {
+        let used = (0..ROWS)
+            .rev()
+            .find(|&i| {
+                let filled = |h: HWND| unsafe { GetWindowTextLengthW(h) } > 0;
+                filled(self.rlabel[i]) || filled(self.rvalue[i])
+            })
+            .map_or(0, |i| i + 1);
+        (used + 1).clamp(3, ROWS)
+    }
+
+    /// Hiện đúng các ô nhập của những hàng đang dùng.
+    fn sync_rows(&self) {
+        let shown = if self.page == Page::Profiles {
+            self.shown_rows()
+        } else {
+            0
+        };
+        for i in 0..ROWS {
+            for h in [self.rlabel[i], self.rvalue[i]] {
+                unsafe {
+                    let _ = ShowWindow(h, if i < shown { SW_SHOW } else { SW_HIDE });
+                }
+            }
+        }
+    }
+
+    /// Tab Đã nộp: mỗi dòng = tên đã nộp + giờ, dòng dưới = file gốc.
+    fn paint_history(&self, dc: HDC) {
+        let vi = self.vi();
+        let l = &self.lay;
+        if self.hist.is_empty() {
+            let mid = (l.hist_rows[0].left + l.hist_rows[0].right) / 2;
+            let y = l.hist_rows[2].top;
+            let size = self.logo_big.0 as i32;
+            gdi::image(dc, mid - size / 2, y, &self.logo_big);
+            let top = y + size + self.px(14.0);
+            let mut r = l.hist_rows[0];
+            (r.top, r.bottom) = (top, top + self.px(26.0));
+            gdi::text(
+                dc,
+                tr(vi, "Chưa nộp bài nào", "Nothing handed in yet"),
+                r,
+                self.font_head,
+                theme::ink(),
+                ONE_LINE | DT_CENTER,
+            );
+            (r.top, r.bottom) = (r.bottom, r.bottom + self.px(48.0));
+            gdi::text(
+                dc,
+                tr(
+                    vi,
+                    "Chọn file bài làm trong thư mục, mở bánh rồi lấy miếng Nộp bài.\nFile sẽ được đổi đúng tên và ghi lại ở đây.",
+                    "Select your work in a folder, open the pie and take the Hand in slice.\nThe file gets the right name and is listed here.",
+                ),
+                r,
+                self.font,
+                theme::muted(),
+                DT_CENTER | DT_NOPREFIX,
             );
             return;
         }
@@ -2355,8 +2568,8 @@ impl Studio {
             let Some(e) = self.hist.get(i) else {
                 break;
             };
-            if self.hover == Some(Item::HistRow(i)) || self.kf == Some(Item::HistRow(i)) {
-                gdi::round_rect(dc, *r, self.px(8.0), Some(theme::CARD), theme::BORDER, 1);
+            if self.hover == Some(Item::HistRow(i)) {
+                self.list_row(dc, *r, false, true);
             }
             let mut t = *r;
             t.left += self.px(10.0);
@@ -2372,21 +2585,28 @@ impl Studio {
                 &time,
                 top,
                 self.font_small,
-                theme::FG_MUTED,
-                flags | DT_RIGHT,
+                theme::muted(),
+                ONE_LINE | DT_RIGHT,
             );
             top.right -= self.px(130.0);
-            gdi::text(dc, &name(&e.to), top, self.font_small, theme::FG, flags);
+            gdi::text(
+                dc,
+                &name(&e.to),
+                top,
+                self.font_bold,
+                theme::ink(),
+                ONE_LINE,
+            );
             let from: Vec<String> = e.from.iter().map(|f| name(f)).collect();
-            let mut detail = format!("← {}", from.join(", "));
+            let mut detail = format!("{} {}", tr(vi, "từ", "from"), from.join(", "));
             if e.archived.is_some() {
                 detail.push_str(tr(
                     vi,
-                    " · đã cất bản cũ vào _DaNop",
-                    " · old copy kept in _DaNop",
+                    ", bản nộp trước cất trong _DaNop",
+                    ", earlier version kept in _DaNop",
                 ));
             }
-            gdi::text(dc, &detail, bot, self.font_small, theme::FG_MUTED, flags);
+            gdi::text(dc, &detail, bot, self.font_small, theme::muted(), ONE_LINE);
         }
         self.scrollbar(
             dc,
@@ -2422,43 +2642,73 @@ impl Studio {
             crate::tray::open_folder(dir);
             self.status = tr(
                 vi,
-                "File đã đổi tên / xóa — mở thư mục chứa nó",
-                "File was moved — opened its folder",
+                "File đã đổi tên hoặc bị xóa, đã mở thư mục chứa nó",
+                "That file has moved, so here is its folder",
             )
             .into();
         } else {
-            self.status = tr(vi, "Không còn thư mục này", "Folder no longer exists").into();
+            self.status = tr(vi, "Thư mục này không còn nữa", "That folder is gone").into();
         }
     }
 
     fn paint_library(&self, dc: HDC) {
         let vi = self.vi();
         let l = &self.lay;
-        let flags = DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS;
         let profile = &self.prof[self.sel];
-        let action = &profile.actions[self.lib_row];
-        let row = format!("{} {}", tr(vi, "Hàng", "Row"), self.lib_row + 1);
-        let count = format!("{} {}", self.lib_items.len(), tr(vi, "kết quả", "results"));
-        for (index, text, font, color) in [
-            (0, tr(vi, "Thư viện", "Library"), self.font_bold, TEXT),
-            (1, count.as_str(), self.font_small, theme::highlight()),
-            (3, "Profile", self.font_small, theme::FG_MUTED),
-            (4, profile.name.as_str(), self.font_bold, TEXT),
-            (5, row.as_str(), self.font_small, theme::FG_MUTED),
-            (6, action.label.as_str(), self.font_bold, TEXT),
-        ] {
-            gdi::text(dc, text, l.prof_rows[index], font, color, flags);
-        }
+        let count = if vi {
+            format!("{} món", self.lib_items.len())
+        } else {
+            format!("{} items", self.lib_items.len())
+        };
+        let what = if vi {
+            format!(
+                "Chọn một món để thêm vào hàng {} của thực đơn {}.",
+                self.lib_row + 1,
+                profile.name
+            )
+        } else {
+            format!(
+                "Choose one for row {} of the {} menu.",
+                self.lib_row + 1,
+                profile.name
+            )
+        };
+        gdi::text(
+            dc,
+            tr(vi, "Món có sẵn", "Ready-made"),
+            l.prof_rows[0],
+            self.font_head,
+            theme::ink(),
+            ONE_LINE,
+        );
+        let mut r = l.prof_rows[1];
+        r.bottom = l.prof_rows[4].bottom;
+        r.right -= self.px(10.0);
+        gdi::text(
+            dc,
+            &what,
+            r,
+            self.font,
+            theme::ink(),
+            DT_WORDBREAK | DT_NOPREFIX,
+        );
+        gdi::text(
+            dc,
+            &count,
+            l.prof_rows[5],
+            self.font_small,
+            theme::muted(),
+            ONE_LINE,
+        );
         gdi::text(
             dc,
             tr(vi, "Tìm", "Find"),
             l.search_label,
-            self.font_small,
-            theme::FG,
-            flags,
+            self.font,
+            theme::ink(),
+            ONE_LINE,
         );
         self.field(dc, l.search, ID_SEARCH);
-        // Nhóm.
         for (j, r) in l.lib_cats.iter().enumerate() {
             let name = match j {
                 0 => tr(vi, "Tất cả", "All"),
@@ -2467,35 +2717,24 @@ impl Studio {
                     tr(vi, v, e)
                 }
             };
-            if j == self.lib_cat {
-                gdi::round_rect(
-                    dc,
-                    *r,
-                    self.px(7.0),
-                    Some(CANVAS.mix(theme::highlight(), 0.18)),
-                    theme::highlight(),
-                    1,
-                );
-            } else if self.hover == Some(Item::LibCat(j)) {
-                gdi::round_rect(dc, *r, self.px(7.0), Some(theme::CARD), theme::CARD, 1);
-            }
+            let on = j == self.lib_cat;
+            let fg = self.list_row(dc, *r, on, self.hover == Some(Item::LibCat(j)));
             let mut t = *r;
             t.left += self.px(10.0);
-            gdi::text(dc, name, t, self.font_small, theme::FG, flags);
+            gdi::text(dc, name, t, self.font_small, fg, ONE_LINE);
         }
-        // Mục.
         if self.lib_items.is_empty() {
             gdi::text(
                 dc,
                 tr(
                     vi,
-                    "Không tìm thấy — thử từ khác",
-                    "No match — try another word",
+                    "Không có món nào như vậy. Thử từ khác xem.",
+                    "Nothing like that. Try another word.",
                 ),
                 l.lib_items[0],
-                self.font_small,
-                theme::FG_MUTED,
-                flags | DT_CENTER,
+                self.font,
+                theme::muted(),
+                ONE_LINE | DT_CENTER,
             );
         }
         for (row, r) in l.lib_items.iter().enumerate() {
@@ -2504,35 +2743,25 @@ impl Studio {
                 break;
             };
             let pr = &PRESETS[pi];
-            if i == self.lib_hi {
-                gdi::round_rect(
-                    dc,
-                    *r,
-                    self.px(7.0),
-                    Some(CANVAS.mix(theme::highlight(), 0.18)),
-                    theme::highlight(),
-                    1,
-                );
-            } else if self.hover == Some(Item::LibEntry(i)) {
-                gdi::round_rect(dc, *r, self.px(7.0), Some(theme::CARD), theme::CARD, 1);
-            }
+            let on = i == self.lib_hi;
+            let fg = self.list_row(dc, *r, on, self.hover == Some(Item::LibEntry(i)));
             let mut t = *r;
             t.left += self.px(10.0);
             t.right -= self.px(10.0);
-            let split = t.left + (t.right - t.left) * 45 / 100;
+            let split = t.left + (t.right - t.left) * 48 / 100;
             let mut left = t;
             left.right = split;
-            gdi::text(dc, pr.label(vi), left, self.font_small, theme::FG, flags);
+            let f = if on { self.font_bold } else { self.font };
+            gdi::text(dc, pr.label(vi), left, f, fg, ONE_LINE);
             let mut right = t;
             right.left = split + self.px(6.0);
-            let detail = format!("{} · {}", kind_label(pr.kind, vi), pr.detail());
             gdi::text(
                 dc,
-                &detail,
+                &pr.detail(),
                 right,
                 self.font_small,
-                theme::FG_MUTED,
-                flags | DT_RIGHT,
+                if on { fg } else { theme::muted() },
+                ONE_LINE | DT_RIGHT,
             );
         }
         self.scrollbar(
@@ -2569,8 +2798,8 @@ impl Studio {
             self.focus_item(Item::Toggle(Tog::Caps));
             self.status = tr(
                 self.vi(),
-                "Cần bật ít nhất 1 cách kích hoạt",
-                "Enable at least one trigger",
+                "Cần ít nhất một cách để mở bánh",
+                "Keep at least one way to open the pie",
             )
             .into();
             return false;
@@ -2623,11 +2852,11 @@ impl Studio {
         self.list_top = 0;
         self.load_profile();
         let vi = self.vi();
-        self.status = format!(
-            "{} {n} profile — {}",
-            tr(vi, "Đã nhập", "Imported"),
-            tr(vi, "bấm Lưu để áp dụng", "press Save to apply")
-        );
+        self.status = if vi {
+            format!("Đã lấy {n} thực đơn. Bấm Lưu để dùng.")
+        } else {
+            format!("Loaded {n} menus. Press Save to use them.")
+        };
         self.status_ok = true;
     }
 }
@@ -2662,22 +2891,36 @@ fn click(item: Item) {
                 if let Some(start) = s.wheel_selected.take() {
                     s.cfg.wheel_order.swap(start, i);
                     if start != i {
-                        s.status = format!(
-                            "{} {} ↔ {}",
-                            tr(s.vi(), "Đã đổi cánh", "Swapped sectors"),
-                            start + 1,
-                            i + 1
-                        );
+                        let name =
+                            |p: usize| theme::slot_label(Slot::ALL[s.cfg.wheel_order[p]], s.vi());
+                        s.status = if s.vi() {
+                            format!("Đã đổi chỗ {} và {}", name(start), name(i))
+                        } else {
+                            format!("Swapped {} and {}", name(start), name(i))
+                        };
                         s.status_ok = true;
                     }
                 } else {
                     s.wheel_selected = Some(i);
                 }
+                s.lift_to_focus();
+            }
+            Item::UsageClear => {
+                let empty = usage::Usage::default();
+                match empty.save_to(&usage::path()) {
+                    Ok(()) => {
+                        s.usage = empty;
+                        s.kf = None;
+                        s.status = tr(s.vi(), "Đã xóa số lần đếm", "Counts cleared").into();
+                        s.status_ok = true;
+                    }
+                    Err(e) => s.status = e.to_string(),
+                }
             }
             Item::WheelReset => {
                 s.cancel_sector();
                 s.cfg.wheel_order = std::array::from_fn(|i| i);
-                s.status = tr(s.vi(), "Đã đặt lại thứ tự cánh", "Sector order reset").into();
+                s.status = tr(s.vi(), "Các miếng đã về chỗ cũ", "Slices are back in order").into();
                 s.status_ok = true;
             }
             Item::Flick => s.cfg.right_flick = !s.cfg.right_flick,
@@ -2706,7 +2949,8 @@ fn click(item: Item) {
                         a.slot = next_profile_slot(&s.cfg.wheel_order, &a.slot).into();
                         if let Some(pos) = slot_position(&s.cfg.wheel_order, &a.slot) {
                             let name = theme::slot_label(Slot::ALL[s.cfg.wheel_order[pos]], vi);
-                            s.status = format!("{} {} · {name}", tr(vi, "Cánh", "Sector"), pos + 1);
+                            s.status =
+                                format!("{} {}: {name}", tr(vi, "Miếng số", "Slice"), pos + 1);
                             s.status_ok = true;
                         }
                     }
@@ -2720,20 +2964,11 @@ fn click(item: Item) {
                     if let Some(a) = p.actions.get(i) {
                         let number = slot_position(&s.cfg.wheel_order, &a.slot)
                             .map_or_else(|| "?".into(), |pos| (pos + 1).to_string());
-                        s.status = if a.main {
-                            format!(
-                                "{} {} → {}",
-                                tr(vi, "Cánh", "Petal"),
-                                number,
-                                tr(vi, "hành động hàng này", "this row's action")
-                            )
-                        } else {
-                            format!(
-                                "{} {}: {}",
-                                tr(vi, "Cánh", "Petal"),
-                                number,
-                                tr(vi, "dùng lại chức năng gốc", "back to built-in")
-                            )
+                        s.status = match (a.main, vi) {
+                            (true, true) => format!("Món này chiếm cả miếng số {number}"),
+                            (true, false) => format!("This item now owns slice {number}"),
+                            (false, true) => format!("Miếng số {number} về như cũ"),
+                            (false, false) => format!("Slice {number} is back to normal"),
                         };
                         s.status_ok = true;
                     }
@@ -2771,7 +3006,7 @@ fn click(item: Item) {
         After::OpenJson => crate::tray::open_config(),
         After::OpenLog => crate::tray::open_in_notepad(&crate::submit_pro::log_path()),
         After::Import => {
-            let title = tr(vi, "Nhập profiles", "Import profiles");
+            let title = tr(vi, "Lấy thực đơn từ file", "Load menus from a file");
             if let Some(path) = crate::tray::file_dialog(owner, false, title) {
                 let r = profiles::import(&path);
                 // Hỏi trước khi mượn Studio vì hộp thoại có vòng xử lý thông điệp riêng.
@@ -2790,7 +3025,7 @@ fn click(item: Item) {
             }
         }
         After::Export(list) => {
-            let title = tr(vi, "Xuất profiles", "Export profiles");
+            let title = tr(vi, "Lưu thực đơn ra file", "Save menus to a file");
             if let Some(path) = crate::tray::file_dialog(owner, true, title) {
                 let r = profiles::export(&path, &list);
                 with_studio(|s| {
@@ -2798,7 +3033,7 @@ fn click(item: Item) {
                         Ok(()) => {
                             s.status = format!(
                                 "{} {}",
-                                tr(vi, "Đã xuất", "Exported"),
+                                tr(vi, "Đã lưu", "Saved"),
                                 path.file_name()
                                     .map(|n| n.to_string_lossy())
                                     .unwrap_or_default()
@@ -2845,13 +3080,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let _ = EndPaint(hwnd, &ps);
             return LRESULT(0);
         }
+        WM_TIMER if wparam.0 == TIMER_LIFT => {
+            with_studio(|s| s.lift_tick());
+            return LRESULT(0);
+        }
         WM_ERASEBKGND => return LRESULT(1),
         WM_DPICHANGED => return LRESULT(0),
         WM_CTLCOLOREDIT => {
             let dc = HDC(wparam.0 as *mut _);
             if let Some(br) = with_studio(|s| s.edit_brush) {
-                SetTextColor(dc, gdi::colorref(theme::FG));
-                SetBkColor(dc, gdi::colorref(theme::CARD));
+                SetTextColor(dc, gdi::colorref(theme::ink()));
+                SetBkColor(dc, gdi::colorref(theme::card()));
                 return LRESULT(br.0 as isize);
             }
         }
@@ -2886,8 +3125,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     s.tracking = TrackMouseEvent(&mut t).is_ok();
                 }
                 let h = s.lay.hit(s.page, x, y, s.list_top, s.lib_top, s.hist_top);
-                if h != s.hover {
+                // Hàng ẩn trong bảng thực đơn thì không bấm được.
+                let h = h.filter(|it| s.reachable(*it));
+                let was = s.carry;
+                if s.dragging_sector().is_some() {
+                    let k = s.lay.pie.2;
+                    let by = ((x - s.grab.0) as f32 / k, (y - s.grab.1) as f32 / k);
+                    if s.carry.is_some() || by.0.hypot(by.1) > 4.0 {
+                        s.carry = Some(by);
+                    }
+                }
+                if h != s.hover || s.carry != was {
                     s.hover = h;
+                    s.lift_to_focus();
                     s.invalidate();
                 }
             });
@@ -2896,7 +3146,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_MOUSELEAVE => {
             with_studio(|s| {
                 s.tracking = false;
-                if s.hover.take().is_some() {
+                let left = s.hover.take().is_some();
+                s.lift_to_focus();
+                if left {
                     s.invalidate();
                 }
             });
@@ -2914,7 +3166,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_CAPTURECHANGED => {
             with_studio(|s| {
                 if matches!(s.pressed.take(), Some(Item::Sector(_))) {
+                    s.carry = None;
                     s.wheel_selected = None;
+                    s.lift_to_focus();
                     s.invalidate();
                 }
             });
@@ -2923,7 +3177,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_LBUTTONDOWN => {
             let (x, y) = lparam_xy(lparam);
             if with_studio(|s| {
-                s.pressed = s.lay.hit(s.page, x, y, s.list_top, s.lib_top, s.hist_top);
+                s.pressed = s
+                    .lay
+                    .hit(s.page, x, y, s.list_top, s.lib_top, s.hist_top)
+                    .filter(|it| s.reachable(*it));
+                s.grab = (x, y);
+                s.carry = None;
+                s.invalidate();
                 if s.dragging_sector().is_some() {
                     s.kf = None;
                     s.status.clear();
@@ -2944,6 +3204,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             // Lấy nguồn trước khi ReleaseCapture gửi WM_CAPTURECHANGED.
             let Some((Some(pressed), item)) = with_studio(|s| {
                 let item = s.lay.hit(s.page, x, y, s.list_top, s.lib_top, s.hist_top);
+                s.carry = None;
+                s.invalidate();
                 (s.pressed.take(), item)
             }) else {
                 return LRESULT(0);
@@ -2953,6 +3215,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let Some(Item::Sector(end)) = item else {
                     with_studio(|s| {
                         s.wheel_selected = None;
+                        s.lift_to_focus();
                         s.invalidate();
                     });
                     return LRESULT(0);
@@ -3009,6 +3272,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                         p.name = name;
                                     }
                                 }
+                                EN_CHANGE if row_label || row_value => s.sync_rows(),
                                 EN_CHANGE => (),
                                 _ => return,
                             }
@@ -3099,6 +3363,11 @@ pub fn open_history() {
     open_at(Page::History);
 }
 
+/// Icon bánh cạnh `size` pixel theo màu men đang chọn.
+fn logo(size: u32) -> (u32, Vec<u32>) {
+    (size, crate::appicon::pixels(size, theme::accent_rgb()))
+}
+
 fn studio_scale(dpi: u32, work: RECT) -> f32 {
     let k = dpi.max(96) as f32 / 96.0;
     if work.right <= work.left || work.bottom <= work.top {
@@ -3143,12 +3412,19 @@ fn open_at(page: Page) {
     let x = work.left + ((work.right - work.left - width) / 2).max(0);
     let y = work.top + ((work.bottom - work.top - height) / 2).max(0);
 
-    let font = gdi::font(px(14.0), false);
-    let font_small = gdi::font(px(13.0), false);
-    let font_bold = gdi::font(px(14.0), true);
-    let font_title = gdi::font(px(20.0), true);
-    let font_icon = gdi::icon_font(px(16.0));
-    let fonts = [font, font_small, font_bold, font_title, font_icon];
+    theme::sync_dark();
+    crate::island::sync_theme();
+    let font = gdi::font(px(15.0), false);
+    let font_small = gdi::font(px(13.5), false);
+    let font_bold = gdi::font(px(15.0), true);
+    let font_title = gdi::display_font(px(21.0));
+    let font_head = gdi::display_font(px(16.5));
+    let font_tab = gdi::display_font(px(15.0));
+    let font_icon = gdi::icon_font(px(15.0));
+    let font_mark = gdi::icon_font(px(13.0));
+    let fonts = [
+        font, font_small, font_bold, font_title, font_head, font_tab, font_icon, font_mark,
+    ];
     let free_fonts = || unsafe {
         for f in fonts {
             let _ = DeleteObject(f);
@@ -3175,7 +3451,7 @@ fn open_at(page: Page) {
         let Ok(hwnd) = CreateWindowExW(
             WS_EX_APPWINDOW,
             class,
-            w!("PieWheel Studio"),
+            w!("PieWheel"),
             WS_POPUP | WS_CLIPCHILDREN,
             x,
             y,
@@ -3197,7 +3473,7 @@ fn open_at(page: Page) {
             &corner as *const _ as *const _,
             std::mem::size_of_val(&corner) as u32,
         );
-        let border: COLORREF = gdi::colorref(theme::BORDER);
+        let border: COLORREF = gdi::colorref(theme::enamel());
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_BORDER_COLOR,
@@ -3272,8 +3548,19 @@ fn open_at(page: Page) {
                 font_small,
                 font_bold,
                 font_title,
+                font_head,
+                font_tab,
                 font_icon,
-                edit_brush: CreateSolidBrush(gdi::colorref(theme::CARD)),
+                font_mark,
+                logo: logo(px(32.0) as u32),
+                logo_big: logo(px(88.0) as u32),
+                art: None,
+                lift: [Spring::new(0.0, 480.0, 28.0); 8],
+                carry: None,
+                grab: (0, 0),
+                calm: crate::island::reduce_motion() || !gdi::animations_on(),
+                usage: usage::Usage::default(),
+                edit_brush: CreateSolidBrush(gdi::colorref(theme::card())),
                 edits,
                 focused: None,
                 kf: None,
@@ -3328,6 +3615,7 @@ fn open_at(page: Page) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geometry;
 
     fn center(r: RECT) -> (i32, i32) {
         ((r.left + r.right) / 2, (r.top + r.bottom) / 2)
@@ -3360,8 +3648,8 @@ mod tests {
             }
             assert!(l.save.bottom <= h && l.save.right <= w);
             // Khối bên trái (chế độ nộp) không chồng lên chân trang.
-            assert!(l.modes[0].bottom < l.separator.top);
-            assert!(l.toggles.last().unwrap().1.bottom < l.separator.top);
+            assert!(l.modes[0].bottom < l.save.top);
+            assert!(l.toggles.last().unwrap().1.bottom < l.save.top);
             let g = Page::General;
             let hit = |x, y| l.hit(g, x, y, 0, 0, 0);
             let (x, y) = center(l.save);
@@ -3376,7 +3664,7 @@ mod tests {
             assert_eq!(hit(x, y), Some(Item::Mode(SubmitMode::Copy)));
             // Hàng màu nhấn: dưới chế độ nộp, trên chân trang, không tràn sang cột phải.
             assert!(l.accent_label.top >= l.modes[0].bottom);
-            assert!(l.accents[8].bottom < l.separator.top);
+            assert!(l.accents[8].bottom < l.save.top);
             assert!(l.accents[8].right <= l.toggles[0].1.left);
             for i in [0, 3, 8] {
                 let (x, y) = center(l.accents[i]);
@@ -3421,7 +3709,7 @@ mod tests {
                 .chain([&l.search]);
             for r in all {
                 assert!(r.left >= 0 && r.right <= w && r.top >= 0, "{r:?}");
-                assert!(r.bottom < l.separator.top, "{r:?}");
+                assert!(r.bottom < l.save.top, "{r:?}");
             }
             // Các cột không chồng nhau.
             assert!(l.prof_rows[0].right < l.pname_label.left);
@@ -3431,7 +3719,7 @@ mod tests {
             assert!(l.row_value[0].right < l.row_main[0].left);
             assert!(l.row_main[0].right < l.row_pick[0].left);
             // Lịch sử nộp bài nằm trên chân trang.
-            assert!(l.hist_rows[HIST_ROWS - 1].bottom < l.separator.top);
+            assert!(l.hist_rows[HIST_ROWS - 1].bottom < l.save.top);
             assert!(l.lib_cats[0].right < l.lib_items[0].left);
             assert!(l.prof_default.top > l.prof_up.bottom);
             // Link chân trang không đè vùng thông báo.
@@ -3508,20 +3796,19 @@ mod tests {
     fn wheel_layout_has_separate_targets() {
         for k in [0.8, 1.0, 1.25, 1.5, 2.0] {
             let l = layout(k);
-            for (i, &r) in l.sectors.iter().enumerate() {
-                assert!(r.top > l.sections[0].0.bottom && r.bottom < l.flick.top);
-                assert!(r.left >= 0 && r.right <= (W * k).round() as i32);
-                for other in &l.sectors[..i] {
-                    assert!(
-                        r.bottom < other.top
-                            || r.top > other.bottom
-                            || r.right < other.left
-                            || r.left > other.right
-                    );
-                }
-                let (x, y) = center(r);
-                assert_eq!(l.hit(Page::Wheel, x, y, 0, 0, 0), Some(Item::Sector(i)));
+            let (cx, cy, z) = l.pie;
+            let edge = pie::DISH_R * z;
+            assert!(cx - edge >= 0.0 && cx + edge < l.about.left as f32);
+            assert!(cy - edge > l.tabs[0].bottom as f32 && cy + edge < l.save.top as f32);
+            for i in 0..8 {
+                let (x, y) = geometry::polar(cx, cy, 100.0 * z, Slot::ALL[i].angle());
+                assert_eq!(
+                    l.hit(Page::Wheel, x as i32, y as i32, 0, 0, 0),
+                    Some(Item::Sector(i))
+                );
             }
+            assert!(l.about.bottom < l.usage_clear.top && l.usage_clear.bottom < l.flick.top);
+            assert!(l.flick.bottom < l.save.top);
             let (x, y) = center(l.flick);
             assert_eq!(l.hit(Page::Wheel, x, y, 0, 0, 0), Some(Item::Flick));
             let (x, y) = center(l.open_json);
@@ -3559,5 +3846,13 @@ mod tests {
         assert_eq!(tr(false, "a", "b"), "b");
         assert!(item_hint(Item::RowPick(0), true).is_some());
         assert!(item_hint(Item::Save, true).is_none());
+        for vi in [true, false] {
+            for i in 0..=theme::ACCENT_PALETTE.len() {
+                assert!(item_hint(Item::Accent(i), vi).is_some());
+            }
+            for slot in Slot::ALL {
+                assert!(slice_about(slot, vi).chars().count() < 190, "{slot:?}");
+            }
+        }
     }
 }

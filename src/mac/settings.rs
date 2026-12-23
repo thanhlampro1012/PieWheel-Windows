@@ -278,11 +278,11 @@ unsafe fn build_profiles(s: &mut Settings) {
     let _: () = send1(pb, "setSubviews:", empty);
     s.rows.clear();
     let names: Vec<String> = s.cfg.profiles.iter().map(|p| p.name.clone()).collect();
-    label(pb, &tr("Profiles", "Profiles"), 0.0, 0.0, 200.0, true);
+    label(pb, &tr("Thực đơn", "Menus"), 0.0, 0.0, 200.0, true);
     s.prof_popup = popup(pb, &names, s.profile, 0.0, 28.0, 200.0, s.target, T_PROFILE);
     button(
         pb,
-        &tr("+ Profile", "+ Profile"),
+        &tr("Thêm", "Add"),
         208.0,
         27.0,
         100.0,
@@ -291,7 +291,7 @@ unsafe fn build_profiles(s: &mut Settings) {
     );
     button(
         pb,
-        &tr("Xoá profile", "Delete"),
+        &tr("Xóa", "Delete"),
         312.0,
         27.0,
         100.0,
@@ -347,7 +347,7 @@ unsafe fn build_profiles(s: &mut Settings) {
             value: field(
                 pb,
                 &a.value,
-                "https://… · Cmd+Shift+T · Calculator",
+                "https://…, Cmd+Shift+T, Calculator",
                 296.0,
                 y,
                 140.0,
@@ -380,8 +380,8 @@ unsafe fn build_profiles(s: &mut Settings) {
     label(
         pb,
         &tr(
-            "★ = thay hành động chính của cánh · trống = chip trong vòng phụ",
-            "★ = replaces the petal's main action · otherwise a chip",
+            "Đánh dấu ★ để món này thay cả miếng, bỏ trống để nằm cạnh miếng",
+            "Tick ★ to replace the whole slice, leave empty to sit beside it",
         ),
         0.0,
         yb + 34.0,
@@ -473,10 +473,7 @@ unsafe fn build(win: Id, target: Id, cfg: AppConfig) -> Settings {
     y += 26.0;
     let hide_icon = checkbox(
         root,
-        &tr(
-            "Ẩn icon thanh menu (mở lại app → Cài đặt)",
-            "Hide menu bar icon (reopen app → Settings)",
-        ),
+        &tr("Ẩn biểu tượng trên thanh menu", "Hide the menu bar icon"),
         cfg.mac_hide_icon,
         cx,
         y,
@@ -499,10 +496,7 @@ unsafe fn build(win: Id, target: Id, cfg: AppConfig) -> Settings {
     y += 44.0;
     label(
         root,
-        &tr(
-            "Nộp bài (cánh 6h trong Finder)",
-            "Submit (6 o'clock petal in Finder)",
-        ),
+        &tr("Nộp bài (trong Finder)", "Hand in (in Finder)"),
         x,
         y,
         400.0,
@@ -531,7 +525,10 @@ unsafe fn build(win: Id, target: Id, cfg: AppConfig) -> Settings {
     y += 22.0;
     label(root, &tr("Cách nộp", "Mode"), x, y, lw, false);
     let modes = [
-        tr("Đổi tên (cất bản cũ vào _DaNop)", "Rename (old → _DaNop)"),
+        tr(
+            "Đổi tên (cất bản cũ vào _DaNop)",
+            "Rename (keeps the old one)",
+        ),
         tr("Tạo bản sao vào NopBai/", "Copy into NopBai/"),
     ];
     let mode = popup(
@@ -704,7 +701,7 @@ fn on_act(tag: isize) {
                     harvest_profile(s);
                     let n = s.cfg.profiles.len() + 1;
                     s.cfg.profiles.push(Profile {
-                        name: format!("Profile {n}"),
+                        name: format!("Menu {n}"),
                         ..Default::default()
                     });
                     s.profile = s.cfg.profiles.len() - 1;
@@ -719,9 +716,9 @@ fn on_act(tag: isize) {
                         set_text(
                             s.status,
                             if vi {
-                                "Cần giữ ít nhất 1 profile."
+                                "Phải còn ít nhất một thực đơn."
                             } else {
-                                "Keep at least one profile."
+                                "Keep at least one menu."
                             },
                         );
                     }
@@ -787,9 +784,9 @@ pub fn open(cfg: AppConfig) {
             );
             let _: () = send1(win, "setReleasedWhenClosed:", NO);
             let title = if cfg.is_vi() {
-                "PieWheel — Cài đặt"
+                "Cài đặt PieWheel"
             } else {
-                "PieWheel — Settings"
+                "PieWheel settings"
             };
             let _: () = send1(win, "setTitle:", ns_string(title));
             let s = build(win, target, cfg);

@@ -71,6 +71,8 @@ mod ocr;
 #[cfg(windows)]
 mod overlay;
 #[cfg(windows)]
+mod pie;
+#[cfg(windows)]
 mod pin;
 #[cfg(windows)]
 mod renderer;
@@ -80,6 +82,8 @@ mod studio;
 mod tray;
 #[cfg(windows)]
 mod update;
+#[cfg(windows)]
+mod usage;
 #[cfg(windows)]
 mod win_app;
 #[cfg(windows)]

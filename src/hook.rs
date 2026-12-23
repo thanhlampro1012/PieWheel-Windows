@@ -5,7 +5,7 @@
 
 use crate::caps::{Caps, KeyAction, TimerAction};
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU16, AtomicU8, Ordering};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -21,6 +21,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 /// Mở vòng tròn. `lParam` = toạ độ con trỏ đóng gói (xem [`pack_point`]).
 pub const PW_NUMBER: u32 = WM_APP + 65;
+/// `wParam` của [`PW_NUMBER`] khi bấm phím 0: làm lại việc vừa rồi.
+pub const AGAIN: usize = 8;
 pub const PW_OPEN: u32 = WM_APP + 1;
 /// Thả nút kích hoạt → chạy hành động đang trỏ.
 pub const PW_RELEASE: u32 = WM_APP + 2;
@@ -47,7 +49,7 @@ static SOURCE: AtomicU8 = AtomicU8::new(0);
 /// Chế độ "chạm nhanh": vòng tròn giữ nguyên mở, click trái để chọn.
 static STICKY: AtomicBool = AtomicBool::new(false);
 /// Đã nuốt sự kiện nhấn → phải nuốt luôn sự kiện thả tương ứng.
-static NUMBER_KEYS: AtomicU8 = AtomicU8::new(0);
+static NUMBER_KEYS: AtomicU16 = AtomicU16::new(0);
 static SWALLOW_LUP: AtomicBool = AtomicBool::new(false);
 static SWALLOW_RUP: AtomicBool = AtomicBool::new(false);
 static SWALLOW_QUP: AtomicBool = AtomicBool::new(false);
@@ -237,9 +239,14 @@ unsafe extern "system" fn key_proc(code: i32, wparam: WPARAM, lparam: LPARAM) ->
             let msg = wparam.0 as u32;
             let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
             let up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
-            if (0x31..=0x38).contains(&info.vkCode) {
-                let index = info.vkCode - 0x31;
-                let mask = 1u8 << index;
+            if (0x30..=0x38).contains(&info.vkCode) {
+                // Phím 1 đến 8 = vị trí 0 đến 7, phím 0 = làm lại.
+                let index = if info.vkCode == 0x30 {
+                    AGAIN as u32
+                } else {
+                    info.vkCode - 0x31
+                };
+                let mask = 1u16 << index;
                 if up && NUMBER_KEYS.fetch_and(!mask, Ordering::Relaxed) & mask != 0 {
                     return LRESULT(1);
                 }

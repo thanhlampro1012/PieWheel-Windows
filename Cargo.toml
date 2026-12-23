@@ -1,7 +1,7 @@
 [package]
 name = "piewheel"
-version = "2.9.2"
-description = "PieWheel — Radial menu native Rust cho Windows 10/11 và macOS (Giữ → Hất → Thả)"
+version = "3.0.0"
+description = "PieWheel: menu tròn mở bằng một phím, cho Windows 10, 11 và macOS"
 license = "GPL-3.0-only"
 repository = "https://github.com/thanhlampro1012/PieWheel-Windows"
 edition = "2021"
