@@ -90,17 +90,20 @@ pub fn spawn_document_search(
     selected: Option<String>,
     vi: bool,
 ) {
-    std::thread::spawn(move || {
+    let _ = crate::worker::aux().try_submit(move || {
         let query = selected
             .or_else(|| {
                 target
                     .filter(|_| crate::island::running())
                     .and_then(|target| {
-                        // A slow accessibility provider must not delay opening the search box.
+                        // A slow accessibility provider must not delay opening the search box
+                        // or leak OS threads: run on bounded query worker pool.
                         let (send, recv) = std::sync::mpsc::channel();
-                        std::thread::spawn(move || {
+                        if !crate::worker::query().try_submit(move || {
                             let _ = send.send(selected_query(target));
-                        });
+                        }) {
+                            return None;
+                        }
                         recv.recv_timeout(std::time::Duration::from_millis(150))
                             .ok()
                             .flatten()
@@ -153,6 +156,13 @@ pub fn submit_preview(cfg: &AppConfig) -> Option<String> {
     }
     let name = textops::render_template(&cfg.submit_template, &cfg.mssv, &cfg.ho_ten);
     (!name.is_empty()).then_some(name)
+}
+
+/// Đọc nhanh các file đang chọn trong Explorer và tạo sublabel xem trước (tên đích + dung lượng / cảnh báo).
+pub fn submit_preview_for_explorer(explorer_hwnd: isize, cfg: &AppConfig) -> Option<String> {
+    let _com = explorer::ComGuard::new();
+    let paths = explorer::selected_paths(HWND(explorer_hwnd as *mut _)).ok()?;
+    submit_pro::preview_for_paths(cfg, &paths).map(|p| p.sublabel(cfg.is_vi()))
 }
 
 /// Đặt tên nộp bài cho các file đang chọn trong cửa sổ Explorer `explorer_hwnd`.
@@ -239,12 +249,12 @@ pub fn spawn_submit(main: isize, explorer_hwnd: isize, cfg: AppConfig) {
     });
 }
 
-/// Chạy chế độ Text Tools lên cửa sổ đang focus.
+/// Chạy chế độ Text Tools lên cửa sổ đang focus (giữ nguyên clipboard cũ sau khi dán xong).
 pub fn spawn_text(main: isize, mode: TextMode, vi: bool) {
     std::thread::spawn(move || {
         clipboard::wait_modifiers_released();
-        // Copy/dán tạm → nhờ Island không ghi vào lịch sử Clip / không hiện Mini Preview.
-        crate::island::clip_quiet(2000);
+        // Copy/dán tạm + khôi phục clipboard → nhờ Island không ghi vào lịch sử Clip.
+        crate::island::clip_quiet(2600);
         let title = mode.label(vi);
         if mode == TextMode::PlainPaste {
             match clipboard::read_text() {
@@ -260,6 +270,8 @@ pub fn spawn_text(main: isize, mode: TextMode, vi: bool) {
             }
             return;
         }
+        let prior = clipboard::read_text();
+        let seq_before = clipboard::sequence_number();
         let Some(sel) = clipboard::copy_selection().filter(|s| !s.is_empty()) else {
             notify(
                 main,
@@ -269,6 +281,7 @@ pub fn spawn_text(main: isize, mode: TextMode, vi: bool) {
             );
             return;
         };
+        let seq_after_copy = clipboard::sequence_number();
         let out = match mode {
             TextMode::ToggleCase => Some(textops::toggle_case(&sel)),
             TextMode::RemoveAccents => Some(textops::remove_accents(&sel)),
@@ -277,19 +290,25 @@ pub fn spawn_text(main: isize, mode: TextMode, vi: bool) {
         };
         match out {
             Some(t) => {
-                clipboard::paste_text(&t);
+                // Chờ 220ms cho app đích nhận xong Ctrl+V rồi mới khôi phục clipboard cũ.
+                clipboard::paste_and_restore(&t, prior.as_deref(), 220);
             }
-            None => notify(
-                main,
-                title,
-                tr(
-                    vi,
-                    "Đoạn chọn không phải JSON hợp lệ",
-                    "Selection is not valid JSON",
-                )
-                .into(),
-                true,
-            ),
+            None => {
+                if seq_after_copy != seq_before {
+                    clipboard::restore_if_unchanged(seq_after_copy, prior.as_deref());
+                }
+                notify(
+                    main,
+                    title,
+                    tr(
+                        vi,
+                        "Đoạn chọn không phải JSON hợp lệ",
+                        "Selection is not valid JSON",
+                    )
+                    .into(),
+                    true,
+                );
+            }
         }
     });
 }
@@ -432,8 +451,14 @@ pub fn spawn_custom(
                         window_ops::focus(HWND(t as *mut _));
                         std::thread::sleep(std::time::Duration::from_millis(60));
                     }
-                    crate::island::clip_quiet(1500);
+                    crate::island::clip_quiet(2000);
+                    let prior = clipboard::read_text();
+                    let seq_before = clipboard::sequence_number();
                     text = clipboard::copy_selection().unwrap_or_default();
+                    let seq_after = clipboard::sequence_number();
+                    if seq_after != seq_before {
+                        clipboard::restore_if_unchanged(seq_after, prior.as_deref());
+                    }
                 }
                 if act.args.contains("{file}") && explorer_target {
                     if let Some(t) = target {
@@ -448,8 +473,12 @@ pub fn spawn_custom(
                 }
                 use std::os::windows::process::CommandExt;
                 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                let args = crate::profiles::expand_args(&act.args, &text, &file);
-                let r = std::process::Command::new(act.value.trim())
+                let prog = act.value.trim();
+                let args = match crate::profiles::expand_args_safe(prog, &act.args, &text, &file, vi) {
+                    Ok(a) => a,
+                    Err(msg) => return fail(msg),
+                };
+                let r = std::process::Command::new(prog)
                     .raw_arg(args)
                     .creation_flags(CREATE_NO_WINDOW)
                     .spawn();
@@ -534,8 +563,12 @@ pub fn spawn_explorer_terminal(main: isize, target: isize, vi: bool) {
 pub fn spawn_lens(main: isize, img: Image, at: (i32, i32), origin: (i32, i32), vi: bool) {
     std::thread::spawn(move || {
         let mut table = None;
+        let mut is_qr = false;
         let found = match qr::decode_bgra(img.w, img.h, &img.bgra) {
-            Some(t) => Ok((tr(vi, "Mã QR · đã copy", "QR code · copied"), t)),
+            Some(t) => {
+                is_qr = true;
+                Ok((tr(vi, "Mã QR · đã copy", "QR code · copied"), t))
+            }
             None => ocr::recognize(&img).map(|o| {
                 table = table::build(&o.words);
                 (tr(vi, "Văn bản · đã copy", "Text · copied"), o.text)
@@ -567,6 +600,12 @@ pub fn spawn_lens(main: isize, img: Image, at: (i32, i32), origin: (i32, i32), v
             Err(e) => ("SnapLens".to_string(), e, false),
         };
         let url = copied && textops::is_url(&text);
+        let formatted = if copied && !url && !is_qr {
+            crate::snaplens::suggest_format(&text)
+        } else {
+            None
+        };
+        let pin_ocr_text = copied.then(|| text.clone());
         let card = Box::new(CardData {
             title,
             translate: copied && !url,
@@ -576,6 +615,8 @@ pub fn spawn_lens(main: isize, img: Image, at: (i32, i32), origin: (i32, i32), v
             swatch: None,
             pin: Some((img, origin)),
             table,
+            formatted,
+            pin_ocr_text,
             remember: copied,
         });
         let raw = Box::into_raw(card);

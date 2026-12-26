@@ -9,6 +9,7 @@ use crate::submit::SubmitMode;
 use crate::theme;
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const W: f64 = 1010.0;
 const H: f64 = 560.0;
@@ -65,6 +66,17 @@ struct Settings {
 
 thread_local! {
     static SETTINGS: RefCell<Option<Settings>> = const { RefCell::new(None) };
+}
+
+static SETTINGS_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// Kiểm tra an toàn từ thread nền (vd auto-update) xem cửa sổ Cài đặt có đang mở không.
+pub fn is_open_atomic() -> bool {
+    SETTINGS_OPEN.load(Ordering::Acquire)
+}
+
+extern "C" fn settings_will_close(_this: Id, _s: Sel, _note: Id) {
+    SETTINGS_OPEN.store(false, Ordering::Release);
 }
 
 // ---------------------------------------------------------------------------
@@ -750,6 +762,7 @@ fn on_act(tag: isize) {
                 _ => {}
             }
             if close {
+                SETTINGS_OPEN.store(false, Ordering::Release);
                 let _: () = send(s.win, "close");
             }
         }
@@ -773,7 +786,10 @@ pub fn open(cfg: AppConfig) {
             let tcls = make_class(
                 "PWSettingsTarget",
                 "NSObject",
-                &[("act:", settings_act as *const c_void, "v@:@")],
+                &[
+                    ("act:", settings_act as *const c_void, "v@:@"),
+                    ("windowWillClose:", settings_will_close as *const c_void, "v@:@"),
+                ],
             );
             let target: Id = send(send(tcls, "alloc"), "init");
             // NSWindowStyleMaskTitled | Closable | Miniaturizable.
@@ -785,6 +801,7 @@ pub fn open(cfg: AppConfig) {
                 2usize,
                 NO,
             );
+            let _: () = send1(win, "setDelegate:", target);
             let _: () = send1(win, "setReleasedWhenClosed:", NO);
             let title = if cfg.is_vi() {
                 "PieWheel — Cài đặt"
@@ -796,6 +813,7 @@ pub fn open(cfg: AppConfig) {
             let _: () = send(win, "center");
             let app: Id = send(cls("NSApplication"), "sharedApplication");
             let _: () = send1(app, "activateIgnoringOtherApps:", YES);
+            SETTINGS_OPEN.store(true, Ordering::Release);
             let _: () = send1(win, "makeKeyAndOrderFront:", NIL);
             *g = Some(s);
         });

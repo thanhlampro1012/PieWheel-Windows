@@ -20,6 +20,7 @@ mod macplan;
 mod presets;
 mod profiles;
 mod qr;
+mod snaplens;
 mod spring;
 mod submit;
 mod submit_pro;
@@ -28,6 +29,7 @@ mod table;
 mod textops;
 mod theme;
 mod tutorial;
+mod worker;
 mod zipstore;
 
 /// Chỉ kiểm tra URL ban đầu. GitHub có thể chuyển hướng tới CDN khi tải.

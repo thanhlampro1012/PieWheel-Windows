@@ -16,6 +16,8 @@ pub const WINDOW_DIP: f32 = if cfg!(windows) { 580.0 } else { 470.0 };
 pub const SUB_R: f32 = if cfg!(windows) { 228.0 } else { 182.0 };
 /// Bắt đầu vùng chọn chip (ra ngoài vành cánh một chút).
 pub const SUB_R_IN: f32 = OUTER_R + 10.0;
+/// Bán kính vẩy xuyên qua vành chính để mở nhanh vòng phụ (khi bật `sub_flick`).
+pub const SUB_FLICK_R: f32 = SUB_R_IN;
 /// Góc giữa 2 chip kề nhau (độ).
 pub const SUB_STEP: f32 = 30.0;
 /// Kích thước chip (DIP).
@@ -172,6 +174,38 @@ pub fn sub_hit(dx: f32, dy: f32, center: f32, n: usize) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
+/// Kết quả kiểm tra điều kiện mở vòng phụ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubTrigger {
+    None,
+    /// Giữ yên trong vành chính đủ `SUB_DWELL_MS`.
+    Dwell(Slot),
+    /// Vẩy liên tục vượt ra ngoài `SUB_FLICK_R` khi bật Gesture Chaining (`sub_flick`).
+    FlickThrough(Slot),
+}
+
+/// Quyết định có mở vòng phụ từ con trỏ `(dx, dy)` (DIP) hay không.
+pub fn sub_open_trigger(
+    dx: f32,
+    dy: f32,
+    main: Option<Slot>,
+    dwell_slot: Option<Slot>,
+    dwell_ms: u64,
+    flick_through: bool,
+) -> SubTrigger {
+    let Some(slot) = main else {
+        return SubTrigger::None;
+    };
+    let r = dx.hypot(dy);
+    if flick_through && r >= SUB_FLICK_R {
+        return SubTrigger::FlickThrough(slot);
+    }
+    if dwell_slot == Some(slot) && dwell_ms >= SUB_DWELL_MS && r <= SUB_R_IN {
+        return SubTrigger::Dwell(slot);
+    }
+    SubTrigger::None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,5 +289,41 @@ mod tests {
         assert!((clock_angle(1.0, 0.0) - 90.0).abs() < 0.01);
         assert!((clock_angle(0.0, 1.0) - 180.0).abs() < 0.01);
         assert!((clock_angle(-1.0, 0.0) - 270.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn sub_open_trigger_supports_dwell_and_flick_through() {
+        let inside = polar(0.0, 0.0, OUTER_R - 20.0, 0.0);
+        let beyond = polar(0.0, 0.0, SUB_FLICK_R + 12.0, 0.0);
+
+        // Mặc định (flick_through = false): giữ yên >= 220ms mở Dwell; vẩy xa không tự mở vòng phụ.
+        assert_eq!(
+            sub_open_trigger(inside.0, inside.1, Some(Slot::Pin), Some(Slot::Pin), 100, false),
+            SubTrigger::None
+        );
+        assert_eq!(
+            sub_open_trigger(inside.0, inside.1, Some(Slot::Pin), Some(Slot::Pin), SUB_DWELL_MS, false),
+            SubTrigger::Dwell(Slot::Pin)
+        );
+        assert_eq!(
+            sub_open_trigger(beyond.0, beyond.1, Some(Slot::Pin), Some(Slot::Pin), 500, false),
+            SubTrigger::None
+        );
+
+        // Gesture Chaining (flick_through = true): vẩy xuyên ra ngoài mở tức thì kể cả dwell = 0.
+        assert_eq!(
+            sub_open_trigger(beyond.0, beyond.1, Some(Slot::Pin), None, 0, true),
+            SubTrigger::FlickThrough(Slot::Pin)
+        );
+        // Còn trong vành chính và chưa giữ đủ lâu → vẫn thả để chạy cánh chính.
+        assert_eq!(
+            sub_open_trigger(inside.0, inside.1, Some(Slot::Pin), Some(Slot::Pin), 50, true),
+            SubTrigger::None
+        );
+        // Ở tâm → không mở.
+        assert_eq!(
+            sub_open_trigger(0.0, 0.0, None, Some(Slot::Pin), 500, true),
+            SubTrigger::None
+        );
     }
 }

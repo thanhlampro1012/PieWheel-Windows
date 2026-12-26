@@ -382,7 +382,7 @@ pub fn has_scheme(v: &str) -> bool {
         && head
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
-    ok_head && !rest.starts_with(|c: char| c.is_ascii_digit()) || rest.starts_with("//")
+    ok_head && (!rest.starts_with(|c: char| c.is_ascii_digit()) || rest.starts_with("//"))
 }
 
 /// Chuẩn hóa để lưu: cắt khoảng trắng, bỏ hàng trống, URL thiếu scheme → thêm `https://`.
@@ -515,10 +515,75 @@ fn escape_arg(v: &str, closing_quote: bool) -> String {
     out
 }
 
+/// Cập nhật trạng thái đang nằm trong dấu nháy kép `"` khi duyệt đoạn chuỗi đứng trước placeholder.
+fn scan_quote_state(mut in_quotes: bool, s: &str) -> bool {
+    let mut slashes = 0usize;
+    for c in s.chars() {
+        match c {
+            '\\' => slashes += 1,
+            '"' => {
+                if slashes.is_multiple_of(2) {
+                    in_quotes = !in_quotes;
+                }
+                slashes = 0;
+            }
+            _ => slashes = 0,
+        }
+    }
+    in_quotes
+}
+
+/// Chương trình có phải batch script / shell Windows (`.bat`, `.cmd`, `cmd.exe`, hoặc script qua `PATHEXT`) không.
+pub fn is_batch_program(program: &str) -> bool {
+    let clean = program
+        .trim()
+        .trim_matches('"')
+        .trim_end_matches([' ', '.'])
+        .to_ascii_lowercase();
+    if clean.is_empty() {
+        return false;
+    }
+    let basename = clean
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(&clean);
+    if basename == "cmd" || basename == "cmd.exe" {
+        return true;
+    }
+    if basename.ends_with(".bat")
+        || basename.ends_with(".cmd")
+        || basename.ends_with(".btm")
+        || basename.ends_with(".vbs")
+        || basename.ends_with(".vbe")
+        || basename.ends_with(".wsf")
+        || basename.ends_with(".wsh")
+    {
+        return true;
+    }
+    // Tên không có đuôi mở rộng: nếu tồn tại tệp .bat/.cmd cùng tên (theo PATHEXT) thì chặn luôn.
+    if !basename.contains('.') {
+        let p = Path::new(program.trim().trim_matches('"'));
+        for ext in ["bat", "cmd", "btm"] {
+            if p.with_extension(ext).exists() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Giá trị có chứa ký tự đặc biệt của `cmd.exe` có thể gây chèn lệnh trong `.bat`/`.cmd` không.
+pub fn has_cmd_metachars(s: &str) -> bool {
+    s.chars()
+        .any(|c| matches!(c, '&' | '|' | '^' | '%' | '!' | '<' | '>' | '"' | '\r' | '\n' | '\0'))
+}
+
 /// Điền `{text}` / `{file}` vào tham số lệnh (đã escape an toàn, mỗi chỗ chỉ thay 1 lần).
+/// Placeholder nằm ngoài dấu nháy kép sẽ được tự bọc `"..."` để khoảng trắng không tách tham số.
 pub fn expand_args(args: &str, text: &str, file: &str) -> String {
-    let mut out = String::with_capacity(args.len() + text.len() + file.len());
+    let mut out = String::with_capacity(args.len() + text.len() + file.len() + 8);
     let mut rest = args;
+    let mut in_quotes = false;
     loop {
         let next = [("{text}", text), ("{file}", file)]
             .into_iter()
@@ -528,10 +593,44 @@ pub fn expand_args(args: &str, text: &str, file: &str) -> String {
             out.push_str(rest);
             return out;
         };
-        out.push_str(&rest[..i]);
+        let prefix = &rest[..i];
+        out.push_str(prefix);
+        in_quotes = scan_quote_state(in_quotes, prefix);
         rest = &rest[i + k.len()..];
-        out.push_str(&escape_arg(v, rest.starts_with('"')));
+        if in_quotes {
+            out.push_str(&escape_arg(v, rest.starts_with('"')));
+        } else {
+            // Nếu ngay trước dấu nháy mở có N dấu `\`, nhân đôi để `\` không escape dấu nháy mở.
+            let trailing_slashes = out.chars().rev().take_while(|&c| c == '\\').count();
+            out.extend(std::iter::repeat_n('\\', trailing_slashes));
+            out.push('"');
+            out.push_str(&escape_arg(v, true));
+            out.push('"');
+        }
     }
+}
+
+/// Mở rộng tham số và chặn ký tự đặc biệt `cmd.exe` khi chạy file `.bat`/`.cmd`.
+pub fn expand_args_safe(
+    program: &str,
+    args: &str,
+    text: &str,
+    file: &str,
+    vi: bool,
+) -> Result<String, String> {
+    if is_batch_program(program) {
+        let bad_text = args.contains("{text}") && has_cmd_metachars(text);
+        let bad_file = args.contains("{file}") && has_cmd_metachars(file);
+        if bad_text || bad_file {
+            return Err(if vi {
+                "Từ chối chạy .bat/.cmd vì {text}/{file} chứa ký tự đặc biệt của cmd (& | ^ % ! < > \")."
+            } else {
+                "Refused to run .bat/.cmd because {text}/{file} contains cmd.exe metacharacters (& | ^ % ! < > \")."
+            }
+            .into());
+        }
+    }
+    Ok(expand_args(args, text, file))
 }
 
 pub fn export(path: &Path, profiles: &[Profile]) -> Result<(), String> {
@@ -539,8 +638,30 @@ pub fn export(path: &Path, profiles: &[Profile]) -> Result<(), String> {
     std::fs::write(path, json).map_err(|e| e.to_string())
 }
 
+/// Một hành động có rủi ro trong file profile sắp nhập.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RiskyAction {
+    pub kind: String,
+    pub label: String,
+    pub value: String,
+    pub args: String,
+}
+
+impl RiskyAction {
+    /// Toàn bộ lệnh + tham số (không che giấu `args` của `run`).
+    pub fn display_command(&self) -> String {
+        let v = self.value.trim();
+        let a = self.args.trim();
+        if a.is_empty() {
+            v.to_string()
+        } else {
+            format!("{v} {a}")
+        }
+    }
+}
+
 /// Các hành động có thể mở tệp, chạy lệnh hoặc kích hoạt giao thức riêng.
-pub fn risky_actions(profiles: &[Profile]) -> Vec<(String, String)> {
+pub fn risky_actions(profiles: &[Profile]) -> Vec<RiskyAction> {
     profiles
         .iter()
         .flat_map(|p| &p.actions)
@@ -552,7 +673,12 @@ pub fn risky_actions(profiles: &[Profile]) -> Vec<(String, String)> {
             }
             _ => false,
         })
-        .map(|a| (a.label.clone(), a.value.clone()))
+        .map(|a| RiskyAction {
+            kind: a.kind.trim().to_string(),
+            label: a.label.clone(),
+            value: a.value.clone(),
+            args: a.args.clone(),
+        })
         .collect()
 }
 
@@ -561,24 +687,21 @@ pub fn import_warning(profiles: &[Profile], vi: bool) -> Option<String> {
     if actions.is_empty() {
         return None;
     }
+    let total = actions.len();
     let mut text = if vi {
-        "Các hành động sau có thể chạy chương trình, mở tệp hoặc liên kết ngoài web:"
+        format!("Phát hiện {total} hành động có thể chạy chương trình, mở tệp hoặc liên kết ngoài web:")
     } else {
-        "These actions can run programs, open files or launch non-web links:"
-    }
-    .to_string();
-    // Không để nhãn chứa ký tự xuống dòng hoặc NUL che phần cảnh báo.
+        format!("Found {total} action(s) that can run programs, open files, or launch non-web links:")
+    };
+    // Không để nhãn/lệnh chứa ký tự xuống dòng hoặc NUL che phần cảnh báo; liệt kê ĐỦ tất cả mục.
     let line = |s: &str| s.replace(char::is_control, " ");
-    for (label, value) in actions.iter().take(5) {
-        text.push_str(&format!("\n• {} — {}", line(label), line(value)));
-    }
-    if actions.len() > 5 {
-        let more = actions.len() - 5;
-        if vi {
-            text.push_str(&format!("\n… và {more} hành động khác"));
-        } else {
-            text.push_str(&format!("\n… and {more} more"));
-        }
+    for a in &actions {
+        text.push_str(&format!(
+            "\n• [{}] {} — {}",
+            line(&a.kind),
+            line(&a.label),
+            line(&a.display_command())
+        ));
     }
     text.push_str(if vi {
         "\n\nBạn có tin nguồn này và muốn nhập profile không?"
@@ -613,7 +736,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn risky_actions_filter_profiles_and_limit_warning() {
+    fn risky_actions_show_full_args_and_never_hide_after_five() {
         let mut list = vec![Profile {
             actions: vec![
                 act("Web", "2h", "url", " HTTPS://example.org"),
@@ -623,27 +746,45 @@ mod tests {
             ..Default::default()
         }];
         assert!(import_warning(&list, false).is_none());
-        list[0].actions.push(act("App", "2h", "run", "demo.exe"));
+        list[0].actions.push(CustomAction {
+            label: "Script".into(),
+            slot: "2h".into(),
+            kind: "run".into(),
+            value: "powershell.exe".into(),
+            args: "-NoProfile -File secret.ps1 {text}".into(),
+            main: false,
+        });
         list.push(Profile {
             actions: vec![
                 act("Doc", "3h", "open", "demo.pdf"),
                 act("Mail", "6h", "url", "mailto:test@example.org"),
                 act("File", "6h", "url", "file:///demo"),
                 act("Local\nlink", "6h", "url", "custom:demo"),
-                act("Hidden", "9h", "url", "httpsx://example.org"),
+                CustomAction {
+                    label: "SixthHidden".into(),
+                    slot: "9h".into(),
+                    kind: "run".into(),
+                    value: "cmd.exe".into(),
+                    args: "/c whoami".into(),
+                    main: false,
+                },
             ],
             ..Default::default()
         });
         let actions = risky_actions(&list);
         assert_eq!(actions.len(), 6);
-        assert_eq!(actions[0], ("App".into(), "demo.exe".into()));
-        assert_eq!(actions[1], ("Doc".into(), "demo.pdf".into()));
-        for (vi, suffix) in [(true, "và 1 hành động khác"), (false, "and 1 more")] {
+        assert_eq!(
+            actions[0].display_command(),
+            "powershell.exe -NoProfile -File secret.ps1 {text}"
+        );
+        assert_eq!(actions[5].display_command(), "cmd.exe /c whoami");
+        for (vi, header_num) in [(true, "Phát hiện 6 hành động"), (false, "Found 6 action(s)")] {
             let warning = import_warning(&list, vi).unwrap();
-            assert_eq!(warning.matches("\n• ").count(), 5);
+            assert!(warning.contains(header_num), "{warning}");
+            assert_eq!(warning.matches("\n• ").count(), 6);
+            assert!(warning.contains("powershell.exe -NoProfile -File secret.ps1 {text}"));
             assert!(warning.contains("Local link — custom:demo"));
-            assert!(!warning.contains("Hidden"));
-            assert!(warning.contains(suffix));
+            assert!(warning.contains("SixthHidden — cmd.exe /c whoami"));
         }
     }
 
@@ -775,13 +916,45 @@ mod tests {
             expand_args(r#"-File s.ps1 "{text}""#, r#"x" -evil "y"#, ""),
             r#"-File s.ps1 "x\" -evil \"y""#
         );
-        // `\` cuối trước dấu nháy đóng được nhân đôi; không có nháy thì giữ nguyên.
+        // `\` cuối trước dấu nháy đóng được nhân đôi; placeholder chưa bọc nháy tự bọc `"..."`.
         assert_eq!(expand_args(r#""{file}""#, "", r"D:\dir\"), r#""D:\dir\\""#);
-        assert_eq!(expand_args("{file}", "", r"D:\dir\"), r"D:\dir\");
-        // `\"` trong chữ → `\\\"`.
-        assert_eq!(expand_args("{text}", r#"a\"b"#, ""), r#"a\\\"b"#);
+        assert_eq!(expand_args("{file}", "", r"D:\dir\"), r#""D:\dir\\""#);
+        assert_eq!(
+            expand_args("-p {text} --file={file}", "hello world", r"C:\My Docs\a.txt"),
+            r#"-p "hello world" --file="C:\My Docs\a.txt""#
+        );
+        // `\"` trong chữ → `\\\"` nằm trong nháy kép tự bọc.
+        assert_eq!(expand_args("{text}", r#"a\"b"#, ""), r#""a\\\"b""#);
         // Chữ chứa `{file}` không bị thay lần 2.
-        assert_eq!(expand_args("{text} {file}", "{file}", "F"), "{file} F");
+        assert_eq!(expand_args("{text} {file}", "{file}", "F"), r#""{file}" "F""#);
+    }
+
+    #[test]
+    fn batch_cmd_hardening() {
+        assert!(is_batch_program(r"D:\scripts\run.bat"));
+        assert!(is_batch_program(r#""C:\Tools\Build.CMD""#));
+        assert!(is_batch_program("helper.bat . "));
+        assert!(!is_batch_program("powershell.exe"));
+        assert!(!is_batch_program("notepad.exe"));
+
+        // Tham số sạch vẫn chạy được với .bat/.cmd.
+        assert_eq!(
+            expand_args_safe("run.bat", "{file}", "", r"C:\My Docs\lab 1.pdf", true).unwrap(),
+            r#""C:\My Docs\lab 1.pdf""#
+        );
+        // Ký tự đặc biệt cmd.exe (& | ^ % ! < > ") bị chặn với .bat/.cmd.
+        for bad in ["a & calc", "a|b", "a^b", "%COMSPEC%", "!VAR!", "a<b", "a>b", "a\"b", "a\nb"] {
+            assert!(
+                expand_args_safe("run.bat", "{text}", bad, "", false).is_err(),
+                "{bad}"
+            );
+            assert!(
+                expand_args_safe("run.cmd", "{file}", "", bad, true).is_err(),
+                "{bad}"
+            );
+            // File .exe thường không bị chặn vì không qua cmd.exe (đã escape argv an toàn).
+            assert!(expand_args_safe("tool.exe", "{text}", bad, "", false).is_ok());
+        }
     }
 
     /// Kiểm bằng chính bộ tách tham số của Windows.
@@ -809,16 +982,23 @@ mod tests {
             r#"a\"b"#,
             r"tail\",
             r#"" & calc & ""#,
+            "hello world with spaces",
             "dòng 1\nđường \"2\"",
         ] {
-            let cmd = format!(
-                "prog.exe -File s.ps1 {}",
-                expand_args(r#""{text}""#, nasty, "")
-            );
+            for tmpl in [r#""{text}""#, "{text}"] {
+                let cmd = format!("prog.exe -File s.ps1 {}", expand_args(tmpl, nasty, ""));
+                assert_eq!(
+                    argv(&cmd),
+                    vec!["prog.exe", "-File", "s.ps1", nasty],
+                    "{tmpl} / {nasty}"
+                );
+            }
+            // Kiểm cả tiền tố có `\` ngay trước placeholder chưa bọc nháy.
+            let cmd = format!("prog.exe {}", expand_args(r"D:\{file}", "", nasty));
             assert_eq!(
                 argv(&cmd),
-                vec!["prog.exe", "-File", "s.ps1", nasty],
-                "{nasty}"
+                vec!["prog.exe".to_string(), format!(r"D:\{nasty}")],
+                "backslash prefix / {nasty}"
             );
         }
     }
@@ -913,6 +1093,9 @@ mod tests {
             ("localhost:3000", false),
             ("a.com:8080/x", false),
             ("http://localhost:3000", true),
+            ("://foo", false),
+            ("123://foo", false),
+            ("a://ok", false),
         ] {
             assert_eq!(has_scheme(v), want, "{v}");
         }

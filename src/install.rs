@@ -331,6 +331,21 @@ pub fn prompt_text(vi: bool, already: bool) -> &'static str {
     }
 }
 
+/// Lệnh `cmd.exe` tự xoá thư mục cài sau khi tiến trình hiện tại thoát.
+/// Truyền đường dẫn qua biến môi trường `PW_RM_DIR` để tránh chèn lệnh qua ký tự đặc biệt.
+fn build_self_delete_cmd(dir: &Path) -> std::process::Command {
+    let mut cmd = std::process::Command::new("cmd.exe");
+    cmd.env("PW_RM_DIR", dir)
+        .raw_arg(r#"/d /c ping -n 3 127.0.0.1 >nul & rd /s /q "%PW_RM_DIR%""#)
+        .current_dir(std::env::temp_dir())
+        .creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+fn should_log_after_uninstall(wipe: bool) -> bool {
+    !wipe
+}
+
 /// `--uninstall [--quiet]`: gỡ shortcut, mục Settings → Apps, tự khởi động, thư mục cài.
 /// Trả về exit code.
 pub fn uninstall(vi: bool, quiet: bool) -> i32 {
@@ -369,18 +384,13 @@ pub fn uninstall(vi: bool, quiet: bool) -> i32 {
         .unwrap_or(false);
     if inside {
         // Không xoá được file .exe đang chạy → nhờ cmd xoá sau khi tiến trình này thoát.
-        let _ = std::process::Command::new("cmd.exe")
-            .raw_arg(format!(
-                "/d /c ping -n 3 127.0.0.1 >nul & rd /s /q \"{}\"",
-                dir.display()
-            ))
-            .current_dir(std::env::temp_dir())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn();
+        let _ = build_self_delete_cmd(&dir).spawn();
     } else {
         let _ = std::fs::remove_dir_all(&dir);
     }
-    crate::log_line("Đã gỡ cài đặt PieWheel");
+    if should_log_after_uninstall(wipe) {
+        crate::log_line("Đã gỡ cài đặt PieWheel");
+    }
     if !quiet {
         info(t("Đã gỡ PieWheel.", "PieWheel was uninstalled."), false);
     }
@@ -428,5 +438,24 @@ mod tests {
                 assert!(prompt_text(vi, already).len() > 20);
             }
         }
+    }
+
+    #[test]
+    fn self_delete_uses_env_var_and_wipe_skips_log() {
+        let tricky = Path::new(r#"C:\Users\A & calc\AppData\Local\Programs\PieWheel"#);
+        let cmd = build_self_delete_cmd(tricky);
+        let envs: Vec<_> = cmd.get_envs().collect();
+        assert!(envs
+            .iter()
+            .any(|(k, v)| *k == "PW_RM_DIR" && *v == Some(tricky.as_os_str())));
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let joined = args.join(" ");
+        assert!(joined.contains("%PW_RM_DIR%"), "{joined}");
+        assert!(!joined.contains("calc"), "{joined}");
+        assert!(!should_log_after_uninstall(true));
+        assert!(should_log_after_uninstall(false));
     }
 }

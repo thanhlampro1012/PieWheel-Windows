@@ -135,9 +135,9 @@ pub struct Outcome {
     pub mode: Mode,
 }
 
-/// Bản mới đã tải + kiểm tra xong, nằm ở `path` chờ thay vào.
+/// Bản mới đã tải + kiểm tra xong, nằm ở `path` chờ thay vào (giữ kèm `Release` để kiểm SHA-256 lại trước khi swap).
 pub struct Staged {
-    pub result: Result<(String, PathBuf), String>,
+    pub result: Result<(Release, PathBuf), String>,
     pub mode: Mode,
 }
 
@@ -161,7 +161,7 @@ pub fn spawn_check(main: isize, mode: Mode) {
 /// Tải + kiểm tra bản mới ở thread riêng rồi gửi `PW_UPDATE_READY`.
 pub fn spawn_download(main: isize, rel: Release, mode: Mode) {
     std::thread::spawn(move || {
-        let result = download(&rel).map(|p| (rel.tag.clone(), p));
+        let result = download(&rel).map(|p| (rel, p));
         post_boxed(main, PW_UPDATE_READY, Staged { result, mode });
     });
 }
@@ -224,27 +224,80 @@ fn download(rel: &Release) -> Result<PathBuf, String> {
     Ok(staged)
 }
 
+/// Kiểm tra lại file `.new` trên đĩa (kích thước + MZ + SHA-256) ngay trước khi thay thế.
+pub fn verify_file(rel: &Release, path: &Path) -> Result<(), String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("không đọc được bản tải về: {e}"))?;
+    if meta.len() > MAX_EXE as u64 {
+        return Err("bản tải về vượt giới hạn kích thước".into());
+    }
+    let data = std::fs::read(path).map_err(|e| format!("không đọc được bản tải về: {e}"))?;
+    verify(rel, &data)
+}
+
+fn rename_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    // Antivirus / indexer có thể giữ file vài giây ngay sau khi cài (os error 32) → thử lại.
+    let mut r = std::fs::rename(from, to);
+    for _ in 0..25 {
+        if r.is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        r = std::fs::rename(from, to);
+    }
+    r
+}
+
 /// Đổi bản đang chạy `exe` → `.old`, đưa `staged` vào chỗ của nó.
 /// (Windows cho đổi tên file .exe đang chạy, chỉ không cho ghi đè / xoá.)
 pub fn swap_in(exe: &Path, staged: &Path) -> Result<(), String> {
     let old = old_path(exe);
     let _ = std::fs::remove_file(&old);
-    // Antivirus / indexer có thể giữ file vài giây ngay sau khi cài (os error 32) → thử lại.
-    let rename_retry = |from: &Path, to: &Path| {
-        let mut r = std::fs::rename(from, to);
-        for _ in 0..25 {
-            if r.is_ok() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(200));
-            r = std::fs::rename(from, to);
-        }
-        r
-    };
     rename_retry(exe, &old).map_err(|e| format!("không đổi tên được bản cũ: {e}"))?;
     if let Err(e) = rename_retry(staged, exe) {
         let _ = std::fs::rename(&old, exe);
         return Err(format!("không đặt được bản mới: {e}"));
+    }
+    Ok(())
+}
+
+/// Tự động hoàn tác `.old` → `.exe` nếu bản mới không khởi chạy được sau `swap_in`.
+pub fn rollback(exe: &Path) -> Result<(), String> {
+    let old = old_path(exe);
+    if !old.exists() {
+        return Err("không còn file .old để khôi phục".into());
+    }
+    let failed = exe.with_extension("failed");
+    let _ = std::fs::remove_file(&failed);
+    if exe.exists() {
+        let _ = rename_retry(exe, &failed);
+        if exe.exists() {
+            let _ = std::fs::remove_file(exe);
+        }
+    }
+    rename_retry(&old, exe).map_err(|e| format!("không khôi phục được bản cũ: {e}"))?;
+    let _ = std::fs::remove_file(&failed);
+    Ok(())
+}
+
+/// Kiểm tra lại SHA-256 của `staged`, tráo file, chạy `launch`, và tự rollback `.old` → `.exe` nếu chạy lỗi.
+pub fn apply_and_launch<F>(exe: &Path, staged: &Path, rel: &Release, launch: F) -> Result<(), String>
+where
+    F: FnOnce(&Path) -> Result<(), String>,
+{
+    if let Err(e) = verify_file(rel, staged) {
+        let _ = std::fs::remove_file(staged);
+        return Err(format!("kiểm tra lại bản tải về thất bại: {e}"));
+    }
+    if let Err(e) = swap_in(exe, staged) {
+        let _ = std::fs::remove_file(staged);
+        return Err(e);
+    }
+    if let Err(e) = launch(exe) {
+        let rb = rollback(exe);
+        return match rb {
+            Ok(()) => Err(format!("không chạy được bản mới ({e}) — đã khôi phục bản cũ")),
+            Err(re) => Err(format!("không chạy được bản mới ({e}); lỗi khôi phục: {re}")),
+        };
     }
     Ok(())
 }
@@ -477,6 +530,46 @@ mod tests {
         assert_eq!(std::fs::read(&exe).unwrap(), b"new");
         assert_eq!(std::fs::read(old_path(&exe)).unwrap(), b"old");
         assert!(!staged_path(&exe).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_rechecks_sha256_and_rolls_back_on_launch_failure() {
+        let dir = std::env::temp_dir().join(format!("pw_rollback_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("PieWheel.exe");
+        let staged = staged_path(&exe);
+        let old_bytes = b"MZ old binary".to_vec();
+        let new_bytes = b"MZ new binary".to_vec();
+        let rel = Release {
+            tag: "v9.9.9".into(),
+            url: format!("https://github.com/{REPO}/releases/download/v9.9.9/PieWheel-x64.exe"),
+            sha256: Some(sha256_hex(&new_bytes)),
+            size: new_bytes.len() as u64,
+        };
+
+        // 1) File .new bị sửa/hỏng trước khi swap → bị từ chối, bản cũ không bị chạm vào.
+        std::fs::write(&exe, &old_bytes).unwrap();
+        std::fs::write(&staged, b"MZ tampered!!").unwrap();
+        let err = apply_and_launch(&exe, &staged, &rel, |_| Ok(())).unwrap_err();
+        assert!(err.contains("SHA-256"), "{err}");
+        assert_eq!(std::fs::read(&exe).unwrap(), old_bytes);
+        assert!(!staged.exists());
+
+        // 2) File .new hợp lệ nhưng launch thất bại → tự rollback .old -> .exe.
+        std::fs::write(&staged, &new_bytes).unwrap();
+        let err = apply_and_launch(&exe, &staged, &rel, |_| Err("access denied".into())).unwrap_err();
+        assert!(err.contains("đã khôi phục"), "{err}");
+        assert_eq!(std::fs::read(&exe).unwrap(), old_bytes);
+        assert!(!old_path(&exe).exists());
+
+        // 3) Launch thành công → exe là bản mới.
+        std::fs::write(&staged, &new_bytes).unwrap();
+        apply_and_launch(&exe, &staged, &rel, |_| Ok(())).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), new_bytes);
+        assert_eq!(std::fs::read(old_path(&exe)).unwrap(), old_bytes);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

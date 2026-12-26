@@ -490,6 +490,8 @@ impl Overlay {
             swatch: Some((r, g, b)),
             pin: None,
             table: None,
+            formatted: None,
+            pin_ocr_text: None,
             url: false,
             translate: false,
             remember: false,

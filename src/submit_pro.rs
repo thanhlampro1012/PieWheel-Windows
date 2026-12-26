@@ -95,7 +95,7 @@ pub fn finalize(name: &str, dir: &Path) -> String {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Problem {
     Empty(String),
     Locked(String),
@@ -147,43 +147,82 @@ fn is_locked(p: &Path) -> bool {
     }
 }
 
-fn dir_size(p: &Path) -> u64 {
+const MAX_SCAN_DEPTH: usize = 16;
+const MAX_SCAN_ENTRIES: usize = 10_000;
+
+fn dir_size_bounded(p: &Path, depth: usize, remaining: &mut usize) -> u64 {
+    if depth > MAX_SCAN_DEPTH || *remaining == 0 {
+        return 0;
+    }
     let Ok(rd) = fs::read_dir(p) else { return 0 };
-    rd.flatten()
-        .map(|e| {
-            let path = e.path();
-            match e.file_type() {
-                Ok(t) if t.is_dir() => dir_size(&path),
-                Ok(_) => e.metadata().map(|m| m.len()).unwrap_or(0),
-                Err(_) => 0,
-            }
-        })
-        .sum()
+    let mut total = 0u64;
+    for entry in rd.flatten() {
+        if *remaining == 0 {
+            break;
+        }
+        *remaining -= 1;
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
+            total = total.saturating_add(dir_size_bounded(&entry.path(), depth + 1, remaining));
+        } else if ft.is_file() {
+            let sz = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            total = total.saturating_add(sz);
+        }
+    }
+    total
 }
 
-/// Kiểm tra trước khi nộp. `max_mb = 0` → không giới hạn dung lượng.
-pub fn check(paths: &[PathBuf], max_mb: u32) -> Option<Problem> {
+fn dir_size(p: &Path) -> u64 {
+    let mut remaining = MAX_SCAN_ENTRIES;
+    dir_size_bounded(p, 0, &mut remaining)
+}
+
+/// Kiểm tra trước khi nộp trong 1 lượt quét duy nhất (trả về `(total_bytes, problem)`).
+fn inspect_paths(paths: &[PathBuf], max_mb: u32) -> (u64, Option<Problem>) {
     let mut total = 0u64;
+    let mut first_problem: Option<Problem> = None;
     for p in paths {
         let name = p
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
-        if p.is_dir() {
-            total += dir_size(p);
+        let Ok(meta) = fs::symlink_metadata(p) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
             continue;
         }
-        let len = fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-        if len == 0 {
-            return Some(Problem::Empty(name));
+        if meta.is_dir() {
+            total = total.saturating_add(dir_size(p));
+            continue;
         }
-        if is_locked(p) {
-            return Some(Problem::Locked(name));
+        let len = meta.len();
+        if first_problem.is_none() {
+            if len == 0 {
+                first_problem = Some(Problem::Empty(name));
+            } else if is_locked(p) {
+                first_problem = Some(Problem::Locked(name));
+            }
         }
-        total += len;
+        total = total.saturating_add(len);
     }
-    let mb = total as f64 / (1024.0 * 1024.0);
-    (max_mb > 0 && mb > max_mb as f64).then_some(Problem::TooBig { mb, limit: max_mb })
+    if first_problem.is_none() && max_mb > 0 {
+        let mb = total as f64 / (1024.0 * 1024.0);
+        if mb > max_mb as f64 {
+            first_problem = Some(Problem::TooBig { mb, limit: max_mb });
+        }
+    }
+    (total, first_problem)
+}
+
+/// Kiểm tra trước khi nộp. `max_mb = 0` → không giới hạn dung lượng.
+pub fn check(paths: &[PathBuf], max_mb: u32) -> Option<Problem> {
+    inspect_paths(paths, max_mb).1
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -269,8 +308,77 @@ pub fn last_folder(log: &Path) -> Option<PathBuf> {
     candidates.into_iter().flatten().find(|p| p.is_dir())
 }
 
+/// Định dạng dung lượng ngắn gọn cho sublabel cánh 6h (`420 B`, `38 KB`, `2.4 MB`).
+pub fn format_bytes(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{} KB", (bytes + 512) / 1024)
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+/// Xem trước thông tin nộp bài cho danh sách file đang chọn trong Explorer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SubmitPreview {
+    /// Tên file đầu ra dự kiến (kèm đuôi gốc hoặc `.zip`).
+    pub filename: String,
+    pub total_bytes: u64,
+    pub problem: Option<Problem>,
+}
+
+impl SubmitPreview {
+    /// Nhãn phụ gọn ngay trên cánh 6h: ưu tiên cảnh báo (file đang mở / rỗng / quá nặng),
+    /// ngược lại hiện `tên_file · dung_lượng`.
+    pub fn sublabel(&self, vi: bool) -> String {
+        match &self.problem {
+            Some(Problem::Locked(_)) => if vi { "⚠ File đang mở" } else { "⚠ File locked" }.into(),
+            Some(Problem::Empty(_)) => if vi { "⚠ File rỗng 0 KB" } else { "⚠ Empty 0 KB" }.into(),
+            Some(Problem::TooBig { mb, limit }) => format!("⚠ {mb:.1} > {limit} MB"),
+            None => format!("{} · {}", self.filename, format_bytes(self.total_bytes)),
+        }
+    }
+}
+
+/// Tính trước tên file đích, tổng dung lượng và cảnh báo (khoá/rỗng/vượt MB) cho `paths`.
+pub fn preview_for_paths(cfg: &crate::config::AppConfig, paths: &[PathBuf]) -> Option<SubmitPreview> {
+    if paths.is_empty() {
+        return None;
+    }
+    let base_global = preview_name(cfg)?;
+    let base = match paths.first().and_then(|p| p.parent()) {
+        Some(dir) => {
+            let t = template_for(&cfg.folder_templates, &cfg.submit_template, dir);
+            let named = if t == cfg.submit_template {
+                base_global
+            } else {
+                textops::render_template(t, &cfg.mssv, &cfg.ho_ten)
+            };
+            finalize(&named, dir)
+        }
+        None => base_global,
+    };
+    if base.is_empty() {
+        return None;
+    }
+    let filename = if paths.len() == 1 && paths[0].is_file() {
+        match paths[0].extension().and_then(|e| e.to_str()) {
+            Some(ext) if !ext.is_empty() => format!("{base}.{ext}"),
+            _ => base,
+        }
+    } else {
+        format!("{base}.zip")
+    };
+    let (total_bytes, problem) = inspect_paths(paths, cfg.submit_max_mb);
+    Some(SubmitPreview {
+        filename,
+        total_bytes,
+        problem,
+    })
+}
+
 /// Tên nộp bài theo mẫu chung (để xem trước). `None` nếu mẫu cần MSSV mà chưa cài.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn preview_name(cfg: &crate::config::AppConfig) -> Option<String> {
     if cfg.mssv.trim().is_empty() && cfg.submit_template.contains("{MSSV}") {
         return None;
@@ -524,5 +632,64 @@ mod tests {
         append_log(&log, entry(&d.join("mat").join("b.pdf"))).unwrap();
         assert_eq!(last_folder(&log), None);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn smart_submit_preview_shows_target_size_and_warnings() {
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(2048), "2 KB");
+        assert_eq!(format_bytes(1_572_864), "1.5 MB");
+
+        let d = tmp("preview").join("DSA");
+        fs::create_dir_all(&d).unwrap();
+        let f1 = d.join("draft.pdf");
+        let f2 = d.join("code.rs");
+        fs::write(&f1, vec![b'a'; 4096]).unwrap();
+        fs::write(&f2, vec![b'b'; 2048]).unwrap();
+
+        let mut cfg = crate::config::AppConfig {
+            mssv: "2212345".into(),
+            ho_ten: "Nguyễn Văn A".into(),
+            ..Default::default()
+        };
+        cfg.folder_templates
+            .insert(d.to_string_lossy().to_string(), "{MSSV}_{ThuMuc}_Lab{N}".into());
+
+        // 1 file → giữ đuôi .pdf + dung lượng.
+        let p = preview_for_paths(&cfg, std::slice::from_ref(&f1)).unwrap();
+        assert_eq!(p.filename, "2212345_DSA_Lab1.pdf");
+        assert_eq!(p.total_bytes, 4096);
+        assert_eq!(p.problem, None);
+        assert_eq!(p.sublabel(true), "2212345_DSA_Lab1.pdf · 4 KB");
+
+        // Nhiều file → nén .zip + tổng dung lượng.
+        let p2 = preview_for_paths(&cfg, &[f1.clone(), f2]).unwrap();
+        assert_eq!(p2.filename, "2212345_DSA_Lab1.zip");
+        assert_eq!(p2.total_bytes, 6144);
+        assert_eq!(p2.sublabel(false), "2212345_DSA_Lab1.zip · 6 KB");
+
+        // File rỗng → cảnh báo ngay trong sublabel.
+        let empty = d.join("empty.docx");
+        fs::write(&empty, b"").unwrap();
+        let pe = preview_for_paths(&cfg, std::slice::from_ref(&empty)).unwrap();
+        assert!(matches!(pe.problem, Some(Problem::Empty(_))));
+        assert!(pe.sublabel(true).contains("rỗng"));
+
+        // File bị khóa trên Windows → cảnh báo ngay trong sublabel.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _hold = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0x1)
+                .open(&f1)
+                .unwrap();
+            let pl = preview_for_paths(&cfg, std::slice::from_ref(&f1)).unwrap();
+            assert!(matches!(pl.problem, Some(Problem::Locked(_))));
+            assert!(pl.sublabel(true).contains("đang mở"));
+            assert!(pl.sublabel(false).contains("locked"));
+        }
+
+        let _ = fs::remove_dir_all(d.parent().unwrap());
     }
 }

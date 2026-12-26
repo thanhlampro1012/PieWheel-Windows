@@ -8,15 +8,18 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CAPITAL, VK_ESCAPE, VK_MENU, VK_RETURN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, PostMessageW, SetWindowsHookExW, UnhookWindowsHookEx, HC_ACTION, HHOOK,
-    KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_INJECTED, LLMHF_INJECTED, MSLLHOOKSTRUCT,
-    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, GetForegroundWindow, PostMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
+    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MOVESIZEEND, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT,
+    LLKHF_EXTENDED, LLKHF_INJECTED, LLMHF_INJECTED, MSLLHOOKSTRUCT, WH_KEYBOARD_LL,
+    WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_KEYDOWN, WM_KEYUP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 /// Mở vòng tròn. `lParam` = toạ độ con trỏ đóng gói (xem [`pack_point`]).
@@ -30,6 +33,11 @@ pub const PW_CANCEL: u32 = WM_APP + 3;
 pub const PW_WHEEL: u32 = WM_APP + 4;
 /// Vừa nhấn CapsLock → message loop đặt timer `caps::HOLD_MS`.
 pub const PW_CAPS_ARM: u32 = WM_APP + 5;
+/// Cửa sổ foreground vừa đổi hoặc đổi kích thước → cập nhật cache fullscreen / app loại trừ ngoài hook.
+pub const PW_FG_CHANGED: u32 = WM_APP + 8;
+
+/// Ngưỡng kéo chuột phải (pixel) để chuyển từ click phải thường sang mở vòng chọn.
+pub const FLICK_THRESHOLD: f32 = 40.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
@@ -37,11 +45,82 @@ pub enum Source {
     Mouse = 1,
     Key = 2,
     Caps = 3,
+    Flick = 4,
+}
+
+/// Máy trạng thái thuần cho "Vẩy chuột phải" (tách riêng để kiểm thử đơn vị mọi chuyển trạng thái).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RightFlickState {
+    origin: Option<(i32, i32)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlickEvent {
+    Pass,
+    Swallow,
+    OpenAt(i32, i32),
+    ReplayClick,
+}
+
+impl RightFlickState {
+    pub const fn new() -> Self {
+        Self { origin: None }
+    }
+
+    pub fn is_armed(&self) -> bool {
+        self.origin.is_some()
+    }
+
+    pub fn on_rdown(
+        &mut self,
+        x: i32,
+        y: i32,
+        enabled: bool,
+        can_open: bool,
+        excluded: bool,
+    ) -> FlickEvent {
+        if enabled && can_open && !excluded {
+            self.origin = Some((x, y));
+            FlickEvent::Swallow
+        } else {
+            FlickEvent::Pass
+        }
+    }
+
+    /// Khi kéo vượt `FLICK_THRESHOLD`, luôn xóa `origin` ngay (kể cả khi `try_open` thất bại sau đó)
+    /// để không bao giờ kẹt trạng thái hoặc gửi nhầm click phải.
+    pub fn on_move(&mut self, x: i32, y: i32) -> FlickEvent {
+        let Some((ox, oy)) = self.origin else {
+            return FlickEvent::Pass;
+        };
+        let dx = (x - ox) as f32;
+        let dy = (y - oy) as f32;
+        if dx.hypot(dy) >= FLICK_THRESHOLD {
+            self.origin = None;
+            FlickEvent::OpenAt(ox, oy)
+        } else {
+            FlickEvent::Pass
+        }
+    }
+
+    pub fn on_rup(&mut self) -> FlickEvent {
+        if self.origin.take().is_some() {
+            FlickEvent::ReplayClick
+        } else {
+            FlickEvent::Pass
+        }
+    }
 }
 
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 static MOUSE_HOOK: AtomicIsize = AtomicIsize::new(0);
 static KEY_HOOK: AtomicIsize = AtomicIsize::new(0);
+static FG_EVENT_HOOK: AtomicIsize = AtomicIsize::new(0);
+static LOC_EVENT_HOOK: AtomicIsize = AtomicIsize::new(0);
+static FG_REFRESH_PENDING: AtomicBool = AtomicBool::new(false);
+/// Cache trạng thái cửa sổ foreground — chỉ đọc atomic trong LL hook, không gọi Win32 chặn.
+static FG_FULLSCREEN: AtomicBool = AtomicBool::new(false);
+static FG_RIGHT_FLICK_EXCLUDED: AtomicBool = AtomicBool::new(false);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static SOURCE: AtomicU8 = AtomicU8::new(0);
 /// Chế độ "chạm nhanh": vòng tròn giữ nguyên mở, click trái để chọn.
@@ -53,7 +132,9 @@ static SWALLOW_RUP: AtomicBool = AtomicBool::new(false);
 static SWALLOW_QUP: AtomicBool = AtomicBool::new(false);
 
 pub static CFG_RIGHT_FLICK: AtomicBool = AtomicBool::new(false);
-thread_local! {static FLICK:std::cell::Cell<Option<(i32,i32)>>=const{std::cell::Cell::new(None)};}
+thread_local! {
+    static FLICK: std::cell::Cell<RightFlickState> = const { std::cell::Cell::new(RightFlickState::new()) };
+}
 pub static CFG_CAPS: AtomicBool = AtomicBool::new(true);
 pub static CFG_ALT_RIGHT: AtomicBool = AtomicBool::new(false);
 pub static CFG_ALT_Q: AtomicBool = AtomicBool::new(false);
@@ -128,20 +209,27 @@ fn alt_down() -> bool {
     unsafe { GetAsyncKeyState(VK_MENU.0 as i32) < 0 }
 }
 
-/// Có được phép mở vòng tròn lúc này không (chưa mở, không fullscreen).
+/// Cập nhật cache trạng thái foreground (gọi từ thread nền / UI ngoài LL hook).
+pub fn set_foreground_state(fullscreen: bool, right_flick_excluded: bool) {
+    FG_FULLSCREEN.store(fullscreen, Ordering::Relaxed);
+    FG_RIGHT_FLICK_EXCLUDED.store(right_flick_excluded, Ordering::Relaxed);
+}
+
+/// Xác nhận đã nhận `PW_FG_CHANGED` để cho phép đợt cập nhật kế tiếp.
+pub fn ack_foreground_refresh() {
+    FG_REFRESH_PENDING.store(false, Ordering::Release);
+}
+
+/// Có được phép mở vòng tròn lúc này không (chỉ đọc atomic — 0 Win32 call trong LL hook).
 pub fn can_open_now() -> bool {
     !is_active()
         && !(CFG_FULLSCREEN_GUARD.load(Ordering::Relaxed)
-            && crate::window_ops::foreground_is_fullscreen())
+            && FG_FULLSCREEN.load(Ordering::Relaxed))
 }
 
 /// Thử mở vòng tròn; trả về `true` nếu đã mở (=> nuốt sự kiện).
 fn try_open(src: Source, x: i32, y: i32) -> bool {
-    if is_active() {
-        return false;
-    }
-    if CFG_FULLSCREEN_GUARD.load(Ordering::Relaxed) && crate::window_ops::foreground_is_fullscreen()
-    {
+    if !can_open_now() {
         return false;
     }
     set_active(src);
@@ -169,43 +257,62 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                     return LRESULT(1);
                 }
                 WM_RBUTTONUP if SWALLOW_RUP.swap(false, Ordering::AcqRel) => {
-                    if is_active() && source_is(Source::Mouse) && !sticky() {
+                    if is_active()
+                        && (source_is(Source::Mouse) || source_is(Source::Flick))
+                        && !sticky()
+                    {
                         post(PW_RELEASE, 0, 0);
                     }
                     return LRESULT(1);
                 }
-                WM_RBUTTONDOWN if CFG_RIGHT_FLICK.load(Ordering::Relaxed) && can_open_now() => {
-                    FLICK.set(Some((info.pt.x, info.pt.y)));
-                    return LRESULT(1);
-                }
-                windows::Win32::UI::WindowsAndMessaging::WM_MOUSEMOVE if FLICK.get().is_some() => {
-                    let (x, y) = FLICK.get().unwrap();
-                    let (dx, dy) = ((info.pt.x - x) as f32, (info.pt.y - y) as f32);
-                    if dx.hypot(dy) >= 40.0 && try_open(Source::Mouse, x, y) {
-                        FLICK.set(None);
-                        SWALLOW_RUP.store(true, Ordering::Release);
-                        if let Some(slot) = crate::geometry::hit_test(dx, dy) {
-                            post(PW_NUMBER, slot.index(), 0);
-                        }
+                WM_RBUTTONDOWN => {
+                    let mut st = FLICK.get();
+                    let ev = st.on_rdown(
+                        info.pt.x,
+                        info.pt.y,
+                        CFG_RIGHT_FLICK.load(Ordering::Relaxed),
+                        can_open_now(),
+                        FG_RIGHT_FLICK_EXCLUDED.load(Ordering::Relaxed),
+                    );
+                    FLICK.set(st);
+                    if ev == FlickEvent::Swallow {
                         return LRESULT(1);
                     }
                 }
-                WM_RBUTTONUP if FLICK.take().is_some() => {
-                    use windows::Win32::UI::Input::KeyboardAndMouse::{
-                        INPUT_MOUSE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT,
-                    };
-                    let clicks =
-                        [MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP].map(|dwflags| INPUT {
-                            r#type: INPUT_MOUSE,
-                            Anonymous: INPUT_0 {
-                                mi: MOUSEINPUT {
-                                    dwFlags: dwflags,
-                                    ..Default::default()
+                WM_MOUSEMOVE if FLICK.get().is_armed() => {
+                    let mut st = FLICK.get();
+                    let ev = st.on_move(info.pt.x, info.pt.y);
+                    FLICK.set(st);
+                    if let FlickEvent::OpenAt(ox, oy) = ev {
+                        // Chỉ mở vòng tròn ở trạng thái xem trước/hover — KHÔNG bắn PW_NUMBER ngay;
+                        // người dùng vẫn giữ chuột phải để đổi cánh, về tâm hủy, mở vòng phụ và thả để chạy.
+                        if try_open(Source::Flick, ox, oy) {
+                            SWALLOW_RUP.store(true, Ordering::Release);
+                            return LRESULT(1);
+                        }
+                    }
+                }
+                WM_RBUTTONUP if FLICK.get().is_armed() => {
+                    let mut st = FLICK.get();
+                    let ev = st.on_rup();
+                    FLICK.set(st);
+                    if ev == FlickEvent::ReplayClick {
+                        use windows::Win32::UI::Input::KeyboardAndMouse::{
+                            INPUT_MOUSE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT,
+                        };
+                        let clicks =
+                            [MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP].map(|dwflags| INPUT {
+                                r#type: INPUT_MOUSE,
+                                Anonymous: INPUT_0 {
+                                    mi: MOUSEINPUT {
+                                        dwFlags: dwflags,
+                                        ..Default::default()
+                                    },
                                 },
-                            },
-                        });
-                    SendInput(&clicks, std::mem::size_of::<INPUT>() as i32);
-                    return LRESULT(1);
+                            });
+                        SendInput(&clicks, std::mem::size_of::<INPUT>() as i32);
+                        return LRESULT(1);
+                    }
                 }
                 WM_MOUSEWHEEL if is_active() => {
                     let delta = (info.mouseData >> 16) as u16 as i16;
@@ -408,6 +515,24 @@ pub fn send_mask_key() {
     }
 }
 
+unsafe extern "system" fn winevent_proc(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    _id_object: i32,
+    _id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    let relevant = event == EVENT_SYSTEM_FOREGROUND
+        || (event == EVENT_SYSTEM_MOVESIZEEND
+            && !hwnd.0.is_null()
+            && hwnd == GetForegroundWindow());
+    if relevant && !FG_REFRESH_PENDING.swap(true, Ordering::AcqRel) {
+        post(PW_FG_CHANGED, 0, 0);
+    }
+}
+
 pub fn install(main: HWND) -> Result<(), String> {
     MAIN_HWND.store(main.0 as isize, Ordering::Release);
     unsafe {
@@ -418,6 +543,27 @@ pub fn install(main: HWND) -> Result<(), String> {
         let k = SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_proc), hmod, 0)
             .map_err(|e| format!("Keyboard hook: {e}"))?;
         KEY_HOOK.store(k.0 as isize, Ordering::Release);
+        let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+        let fg = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            None,
+            Some(winevent_proc),
+            0,
+            0,
+            flags,
+        );
+        FG_EVENT_HOOK.store(fg.0 as isize, Ordering::Release);
+        let loc = SetWinEventHook(
+            EVENT_SYSTEM_MOVESIZEEND,
+            EVENT_SYSTEM_MOVESIZEEND,
+            None,
+            Some(winevent_proc),
+            0,
+            0,
+            flags,
+        );
+        LOC_EVENT_HOOK.store(loc.0 as isize, Ordering::Release);
     }
     Ok(())
 }
@@ -428,6 +574,14 @@ pub fn uninstall() {
         if v != 0 {
             unsafe {
                 let _ = UnhookWindowsHookEx(HHOOK(v as *mut _));
+            }
+        }
+    }
+    for h in [&FG_EVENT_HOOK, &LOC_EVENT_HOOK] {
+        let v = h.swap(0, Ordering::AcqRel);
+        if v != 0 {
+            unsafe {
+                let _ = UnhookWinEvent(HWINEVENTHOOK(v as *mut _));
             }
         }
     }
@@ -442,5 +596,41 @@ mod tests {
         for (x, y) in [(0, 0), (1920, 1080), (-1280, 300), (-5, -7), (3839, 2159)] {
             assert_eq!(unpack_point(pack_point(x, y)), (x, y));
         }
+    }
+
+    #[test]
+    fn right_flick_state_transitions_and_exclusion() {
+        let mut st = RightFlickState::new();
+        // Tắt hoặc app thuộc danh sách loại trừ (vd Blender/Figma) → bỏ qua hoàn toàn.
+        assert_eq!(st.on_rdown(100, 100, false, true, false), FlickEvent::Pass);
+        assert_eq!(st.on_rdown(100, 100, true, true, true), FlickEvent::Pass);
+        assert_eq!(st.on_rdown(100, 100, true, false, false), FlickEvent::Pass);
+        assert!(!st.is_armed());
+
+        // Click phải ngắn (< 40px) → phát lại click phải bình thường.
+        assert_eq!(st.on_rdown(100, 100, true, true, false), FlickEvent::Swallow);
+        assert!(st.is_armed());
+        assert_eq!(st.on_move(120, 110), FlickEvent::Pass);
+        assert_eq!(st.on_rup(), FlickEvent::ReplayClick);
+        assert!(!st.is_armed());
+
+        // Vẩy >= 40px → mở vòng tròn tại điểm gốc (preview/hover), đồng thời reset trạng thái sạch sẽ
+        // để kể cả khi `try_open` thất bại cũng không kẹt hay lặp mở lại ở lần move tiếp theo.
+        assert_eq!(st.on_rdown(200, 200, true, true, false), FlickEvent::Swallow);
+        assert_eq!(st.on_move(240, 200), FlickEvent::OpenAt(200, 200));
+        assert!(!st.is_armed());
+        assert_eq!(st.on_move(300, 200), FlickEvent::Pass);
+        assert_eq!(st.on_rup(), FlickEvent::Pass);
+    }
+
+    #[test]
+    fn cached_fullscreen_guard_blocks_without_win32_in_hook() {
+        set_inactive();
+        CFG_FULLSCREEN_GUARD.store(true, Ordering::Relaxed);
+        set_foreground_state(true, false);
+        assert!(!can_open_now());
+        set_foreground_state(false, false);
+        assert!(can_open_now());
+        set_foreground_state(false, false);
     }
 }

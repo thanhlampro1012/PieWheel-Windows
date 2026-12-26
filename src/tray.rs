@@ -153,6 +153,31 @@ pub fn confirm_import(list: &[crate::profiles::Profile], vi: bool) -> bool {
     crate::profiles::import_warning(list, vi).is_none_or(|text| crate::install::ask(&text))
 }
 
+/// Kiểm tra & chuẩn hoá danh sách profile sắp nhập; từ chối ghi đè nếu config hiện đang lỗi.
+pub(crate) fn prepare_import(
+    list: Vec<crate::profiles::Profile>,
+    cfg_load_failed: bool,
+    vi: bool,
+) -> Result<Vec<crate::profiles::Profile>, String> {
+    if cfg_load_failed {
+        return Err(if vi {
+            "Không thể nhập khi config.json đang lỗi — hãy sửa config trước."
+        } else {
+            "Cannot import while config.json failed to load — fix config first."
+        }
+        .into());
+    }
+    if let Err((i, _, msg)) = crate::profiles::validate_fields(&list, vi) {
+        let name = list
+            .get(i)
+            .map(|p| p.name.trim())
+            .filter(|n| !n.is_empty())
+            .unwrap_or("?");
+        return Err(format!("Profile #{}: {name} — {msg}", i + 1));
+    }
+    Ok(crate::profiles::clean(&list))
+}
+
 /// Nhập profile từ file `.json` (thay danh sách hiện tại). `true` = đã đổi cấu hình.
 pub fn import_profiles(owner: HWND, vi: bool) -> bool {
     let title = if vi {
@@ -160,30 +185,43 @@ pub fn import_profiles(owner: HWND, vi: bool) -> bool {
     } else {
         "Import profiles"
     };
+    let mut cfg = crate::config::load_config();
+    if cfg.load_failed {
+        let err = prepare_import(Vec::new(), true, vi).unwrap_err();
+        balloon(owner, title, &err, true);
+        return false;
+    }
     let Some(path) = file_dialog(owner, false, title) else {
         return false;
     };
-    match crate::profiles::import(&path) {
-        Ok(list) if !confirm_import(&list, vi) => false,
-        Ok(list) => {
-            let mut cfg = crate::config::load_config();
-            let names = list
-                .iter()
-                .map(|p| p.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            cfg.profiles = list;
-            cfg.active_profile = 0;
-            match crate::config::save_config(&cfg) {
-                Ok(()) => {
-                    balloon(owner, title, &names, false);
-                    true
-                }
-                Err(e) => {
-                    balloon(owner, title, &e, true);
-                    false
-                }
-            }
+    let raw = match crate::profiles::import(&path) {
+        Ok(list) => list,
+        Err(e) => {
+            balloon(owner, title, &e, true);
+            return false;
+        }
+    };
+    let cleaned = match prepare_import(raw, cfg.load_failed, vi) {
+        Ok(c) => c,
+        Err(e) => {
+            balloon(owner, title, &e, true);
+            return false;
+        }
+    };
+    if !confirm_import(&cleaned, vi) {
+        return false;
+    }
+    let names = cleaned
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    cfg.profiles = cleaned;
+    cfg.active_profile = 0;
+    match crate::config::save_config(&cfg) {
+        Ok(()) => {
+            balloon(owner, title, &names, false);
+            true
         }
         Err(e) => {
             balloon(owner, title, &e, true);
@@ -355,5 +393,64 @@ pub fn show_menu(hwnd: HWND, vi: bool) -> usize {
         );
         let _ = DestroyMenu(menu);
         cmd.0 as usize
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profiles::{CustomAction, Profile};
+
+    #[test]
+    fn prepare_import_validates_cleans_and_refuses_load_failed() {
+        let valid = vec![Profile {
+            name: "  Học tập  ".into(),
+            apps: vec![" code.exe ".into()],
+            actions: vec![CustomAction {
+                label: " GitHub ".into(),
+                slot: "6h".into(),
+                kind: "url".into(),
+                value: "github.com".into(),
+                ..Default::default()
+            }],
+            document_search: None,
+        }];
+        // config lỗi → từ chối ghi đè.
+        assert!(prepare_import(valid.clone(), true, true).is_err());
+        assert!(prepare_import(valid.clone(), true, false).is_err());
+
+        // Hợp lệ → chuẩn hoá tên, app, thêm https://.
+        let cleaned = prepare_import(valid, false, true).unwrap();
+        assert_eq!(cleaned[0].name, "Học tập");
+        assert_eq!(cleaned[0].apps, vec!["code.exe"]);
+        assert_eq!(cleaned[0].actions[0].value, "https://github.com");
+
+        // Tổ hợp phím không hợp lệ → bị chặn bởi validate_fields.
+        let bad_keys = vec![Profile {
+            name: "Bad".into(),
+            actions: vec![CustomAction {
+                label: "X".into(),
+                slot: "6h".into(),
+                kind: "keys".into(),
+                value: "Hyper+Z".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }];
+        assert!(prepare_import(bad_keys, false, false).is_err());
+
+        // Loại hành động lạ → bị chặn.
+        let bad_kind = vec![Profile {
+            name: "BadKind".into(),
+            actions: vec![CustomAction {
+                label: "X".into(),
+                slot: "6h".into(),
+                kind: "shell".into(),
+                value: "rm -rf /".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }];
+        assert!(prepare_import(bad_kind, false, true).is_err());
     }
 }

@@ -44,6 +44,10 @@ pub struct CardData {
     pub pin: Option<(Image, (i32, i32))>,
     /// Bảng bóc từ OCR → nút "Bảng" (Markdown ↔ CSV).
     pub table: Option<Vec<Vec<String>>>,
+    /// Chế độ định dạng nâng cao (Code Markdown block hoặc LaTeX formula) cho OCR.
+    pub formatted: Option<(crate::snaplens::FormatKind, String)>,
+    /// Nội dung OCR đã nhận dạng (truyền kèm sang ảnh ghim để Copy OCR tức thì).
+    pub pin_ocr_text: Option<String>,
     /// Lưu vào lịch sử SnapLens (chỉ trong RAM, mất khi thoát app).
     pub remember: bool,
 }
@@ -71,12 +75,15 @@ enum Btn {
     Search,
     Pin,
     Table,
+    Format,
     Close,
 }
 
 struct Card {
     hwnd: HWND,
     data: CardData,
+    raw_title: String,
+    raw_text: String,
     vi: bool,
     k: f32,
     font: HFONT,
@@ -88,6 +95,8 @@ struct Card {
     closing: bool,
     /// Đang hiện bảng dạng: 0 = chữ gốc, 1 = Markdown, 2 = CSV.
     table_fmt: u8,
+    /// Đang bật chế độ định dạng Code MD / LaTeX.
+    format_active: bool,
     /// Đang xem lịch sử: vị trí trong `HISTORY` (0 = mới nhất).
     nav: Option<usize>,
 }
@@ -140,6 +149,8 @@ pub fn show_history(at: (i32, i32), vi: bool) {
             translate: false,
             pin: None,
             table: None,
+            formatted: None,
+            pin_ocr_text: None,
             remember: false,
         };
         return show_inner(data, vi, None);
@@ -154,6 +165,9 @@ fn show_entry(i: usize, at: (i32, i32), vi: bool) {
     }) else {
         return;
     };
+    let formatted = (!e.url)
+        .then(|| crate::snaplens::suggest_format(&e.text))
+        .flatten();
     let data = CardData {
         title: format!(
             "{} {}/{n} · {}",
@@ -168,6 +182,8 @@ fn show_entry(i: usize, at: (i32, i32), vi: bool) {
         swatch: None,
         pin: None,
         table: None,
+        formatted,
+        pin_ocr_text: None,
         remember: false,
     };
     show_inner(data, vi, Some(i));
@@ -188,7 +204,13 @@ fn with_card<R>(f: impl FnOnce(&mut Card) -> R) -> Option<R> {
     CARD.with(|c| c.try_borrow_mut().ok()?.as_mut().map(f))
 }
 
-fn btn_label(b: Btn, vi: bool, table_fmt: u8) -> &'static str {
+fn btn_label(
+    b: Btn,
+    vi: bool,
+    table_fmt: u8,
+    format_kind: Option<crate::snaplens::FormatKind>,
+    format_active: bool,
+) -> &'static str {
     match (b, vi) {
         (Btn::Older, _) => "◀",
         (Btn::Newer, _) => "▶",
@@ -201,6 +223,11 @@ fn btn_label(b: Btn, vi: bool, table_fmt: u8) -> &'static str {
         (Btn::Table, false) if table_fmt == 1 => "CSV",
         (Btn::Table, true) => "Bảng MD",
         (Btn::Table, false) => "Markdown",
+        (Btn::Format, true) if format_active => "Chữ gốc",
+        (Btn::Format, false) if format_active => "Raw text",
+        (Btn::Format, _) => format_kind
+            .map(|k| k.button_label(vi))
+            .unwrap_or("Code MD"),
         (Btn::Open, true) => "Mở link",
         (Btn::Open, false) => "Open link",
         (Btn::Translate, true) => "Dịch",
@@ -270,7 +297,13 @@ impl Card {
             };
             gdi::text(
                 dc,
-                btn_label(*b, self.vi, self.table_fmt),
+                btn_label(
+                    *b,
+                    self.vi,
+                    self.table_fmt,
+                    self.data.formatted.as_ref().map(|(k, _)| *k),
+                    self.format_active,
+                ),
                 *r,
                 self.font,
                 fg,
@@ -357,6 +390,7 @@ fn click(b: Btn) {
             let Some(t) = c.data.table.as_ref() else {
                 return;
             };
+            c.format_active = false;
             c.table_fmt = if c.table_fmt == 1 { 2 } else { 1 };
             let (title, text) = table_text(t, c.table_fmt, c.vi);
             clipboard::write_text(&text);
@@ -368,13 +402,41 @@ fn click(b: Btn) {
         });
         return;
     }
-    let Some((text, vi, pin_img)) = with_card(|c| {
+    if b == Btn::Format {
+        // Bật/tắt chế độ Markdown Code / LaTeX, copy ngay và giữ thẻ mở.
+        with_card(|c| {
+            let Some((kind, formatted)) = c.data.formatted.clone() else {
+                return;
+            };
+            c.table_fmt = 0;
+            c.format_active = !c.format_active;
+            if c.format_active {
+                clipboard::write_text(&formatted);
+                c.data.title = kind.title(c.vi);
+                c.data.text = formatted;
+            } else {
+                clipboard::write_text(&c.raw_text);
+                c.data.title = c.raw_title.clone();
+                c.data.text = c.raw_text.clone();
+            }
+            unsafe {
+                let _ = InvalidateRect(c.hwnd, None, false);
+            }
+        });
+        return;
+    }
+    let Some((text, vi, pin_img, pin_ocr)) = with_card(|c| {
         let p = if b == Btn::Pin {
             c.data.pin.take()
         } else {
             None
         };
-        (c.data.text.clone(), c.vi, p)
+        let ocr = if b == Btn::Pin {
+            c.data.pin_ocr_text.take()
+        } else {
+            None
+        };
+        (c.data.text.clone(), c.vi, p, ocr)
     }) else {
         return;
     };
@@ -404,7 +466,7 @@ fn click(b: Btn) {
     }
     close();
     if let Some((img, at)) = pin_img {
-        if pin::show(&img, at) {
+        if pin::show_with_text(&img, at, pin_ocr) {
             crate::island::event(
                 if vi {
                     "Đã ghim ảnh tham chiếu"
@@ -544,11 +606,14 @@ fn show_inner(data: CardData, vi: bool, nav: Option<usize>) {
     let pad = px(14.0);
     let body_left = pad;
     let body_w = width - 2 * pad - if data.swatch.is_some() { px(48.0) } else { 0 };
-    // Đo cả chữ gốc lẫn bảng Markdown/CSV để đổi định dạng không bị cắt chữ.
+    // Đo cả chữ gốc, bảng Markdown/CSV và Code/LaTeX để đổi định dạng không bị cắt chữ.
     let mut candidates = vec![preview(&data.text)];
     if let Some(t) = &data.table {
         candidates.push(preview(&table::to_markdown(t)));
         candidates.push(preview(&table::to_csv(t)));
+    }
+    if let Some((_, fmt)) = &data.formatted {
+        candidates.push(preview(fmt));
     }
     let measured = unsafe {
         let dc = GetDC(None);
@@ -590,6 +655,9 @@ fn show_inner(data: CardData, vi: bool, nav: Option<usize>) {
     }
     if data.table.is_some() {
         kinds.push(Btn::Table);
+    }
+    if data.formatted.is_some() {
+        kinds.push(Btn::Format);
     }
     if data.pin.is_some() {
         kinds.push(Btn::Pin);
@@ -685,10 +753,14 @@ fn show_inner(data: CardData, vi: bool, nav: Option<usize>) {
             std::mem::size_of_val(&border) as u32,
         );
     }
+    let raw_title = data.title.clone();
+    let raw_text = data.text.clone();
     CARD.with(|c| {
         *c.borrow_mut() = Some(Card {
             hwnd,
             data,
+            raw_title,
+            raw_text,
             vi,
             k,
             font,
@@ -699,6 +771,7 @@ fn show_inner(data: CardData, vi: bool, nav: Option<usize>) {
             tracking: false,
             closing: false,
             table_fmt: 0,
+            format_active: false,
             nav,
         })
     });

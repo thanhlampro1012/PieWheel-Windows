@@ -183,6 +183,31 @@ pub fn copy_selection() -> Option<String> {
     None
 }
 
+/// Số thứ tự thay đổi hiện tại của clipboard Windows (tăng mỗi khi app nào đó ghi).
+pub fn sequence_number() -> u32 {
+    unsafe { GetClipboardSequenceNumber() }
+}
+
+/// Ghi chữ vào clipboard và trả về `sequence_number` ngay sau khi ghi.
+pub fn write_text_seq(text: &str) -> Option<u32> {
+    write_text(text).then(sequence_number)
+}
+
+/// Chỉ khôi phục clipboard cũ khi có dữ liệu cũ và chưa có app/người dùng nào copy đè lên.
+pub fn should_restore(expected_seq: u32, current_seq: u32, prior: Option<&str>) -> bool {
+    prior.is_some() && expected_seq == current_seq
+}
+
+/// Khôi phục chữ clipboard cũ nếu clipboard vẫn đang giữ đúng chuỗi tạm (`expected_seq`).
+pub fn restore_if_unchanged(expected_seq: u32, prior: Option<&str>) -> bool {
+    let current = sequence_number();
+    if let Some(prev) = prior.filter(|_| should_restore(expected_seq, current, prior)) {
+        write_text(prev)
+    } else {
+        false
+    }
+}
+
 /// Ghi chữ vào clipboard rồi dán vào cửa sổ đang focus.
 pub fn paste_text(text: &str) -> bool {
     if !write_text(text) {
@@ -190,6 +215,20 @@ pub fn paste_text(text: &str) -> bool {
     }
     std::thread::sleep(Duration::from_millis(30));
     send_ctrl(VK_V);
+    true
+}
+
+/// Ghi chữ tạm, gửi Ctrl+V, chờ app đích dán xong (`delay_ms`) rồi khôi phục clipboard cũ nếu chưa đổi.
+pub fn paste_and_restore(text: &str, prior: Option<&str>, delay_ms: u64) -> bool {
+    let Some(seq) = write_text_seq(text) else {
+        return false;
+    };
+    std::thread::sleep(Duration::from_millis(30));
+    send_ctrl(VK_V);
+    if prior.is_some() {
+        std::thread::sleep(Duration::from_millis(delay_ms));
+        restore_if_unchanged(seq, prior);
+    }
     true
 }
 
@@ -205,5 +244,14 @@ mod tests {
         assert!(!flags(VK_C).contains(KEYEVENTF_EXTENDEDKEY));
         let up = unsafe { key(VK_UP, KEYEVENTF_KEYUP).Anonymous.ki.dwFlags };
         assert!(up.contains(KEYEVENTF_KEYUP) && up.contains(KEYEVENTF_EXTENDEDKEY));
+    }
+
+    #[test]
+    fn clipboard_restore_guard() {
+        assert!(should_restore(42, 42, Some("old text")));
+        // Người dùng vừa copy thứ khác trong lúc chờ → không ghi đè mất.
+        assert!(!should_restore(42, 43, Some("old text")));
+        // Trước đó clipboard không có chữ → không cần khôi phục.
+        assert!(!should_restore(42, 42, None));
     }
 }

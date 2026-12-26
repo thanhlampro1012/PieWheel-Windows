@@ -18,8 +18,12 @@ pub struct AppConfig {
     pub language: String,
     /// Kích hoạt mặc định: giữ `CapsLock` (bấm nhanh vẫn bật/tắt chữ HOA).
     pub trigger_caps_lock: bool,
-    /// (Tùy chọn) Kích hoạt bằng giữ `Alt + Chuột phải`.
+    /// (Tùy chọn) Kích hoạt bằng vẩy chuột phải.
     pub right_flick: bool,
+    /// Danh sách ứng dụng bỏ qua vẩy chuột phải (3D/CAD/Figma...) để không cản thao tác kéo.
+    pub right_flick_exclude: Vec<String>,
+    /// (Tùy chọn) Vẩy xuyên qua vành chính để bung nhanh vòng phụ không cần chờ 220ms.
+    pub sub_flick: bool,
     pub wheel_order: [usize; 8],
     pub trigger_alt_right_click: bool,
     /// (Tùy chọn) Kích hoạt bằng giữ `Alt + Q`.
@@ -73,6 +77,8 @@ impl Default for AppConfig {
             language: "vi".to_string(),
             trigger_caps_lock: true,
             right_flick: false,
+            right_flick_exclude: default_right_flick_exclude(),
+            sub_flick: false,
             wheel_order: std::array::from_fn(|i| i),
             trigger_alt_right_click: false,
             trigger_alt_q: false,
@@ -105,6 +111,46 @@ impl AppConfig {
     pub fn is_vi(&self) -> bool {
         self.language != "en"
     }
+}
+
+/// Ứng dụng mặc định bỏ qua "Vẩy chuột phải" (3D / CAD / thiết kế thường dùng kéo chuột phải).
+pub fn default_right_flick_exclude() -> Vec<String> {
+    [
+        "blender.exe",
+        "figma.exe",
+        "acad.exe",
+        "sldworks.exe",
+        "solidworks.exe",
+        "fusion360.exe",
+        "maya.exe",
+        "3dsmax.exe",
+        "cinema 4d.exe",
+        "houdini.exe",
+        "zbrush.exe",
+        "rhino.exe",
+        "sketchup.exe",
+        "unrealeditor.exe",
+        "unity.exe",
+        "godot.exe",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
+/// Kiểm tra tên file `.exe` có nằm trong danh sách loại trừ `right_flick_exclude` không.
+pub fn is_right_flick_excluded(exe: Option<&str>, exclude: &[String]) -> bool {
+    let Some(exe) = exe.map(|s| s.trim().to_ascii_lowercase()) else {
+        return false;
+    };
+    if exe.is_empty() {
+        return false;
+    }
+    let stem = exe.strip_suffix(".exe").unwrap_or(&exe);
+    exclude.iter().any(|entry| {
+        let e = entry.trim().to_ascii_lowercase();
+        !e.is_empty() && (e == exe || e == stem)
+    })
 }
 
 /// Windows: `%APPDATA%\PieWheel`. macOS: `~/Library/Application Support/PieWheel`.
@@ -188,7 +234,9 @@ fn save_to(path: &Path, cfg: &AppConfig) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.{}.{}.tmp", std::process::id(), seq));
     fs::write(&tmp, json).map_err(|e| e.to_string())?;
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
@@ -287,5 +335,26 @@ mod tests {
     #[test]
     fn garbage_is_rejected() {
         assert!(parse_config("not json").is_none());
+    }
+
+    #[test]
+    fn right_flick_exclude_and_sub_flick_defaults() {
+        let cfg = parse_config(r#"{}"#).unwrap();
+        assert!(!cfg.sub_flick);
+        assert!(cfg.right_flick_exclude.iter().any(|e| e == "blender.exe"));
+        assert!(cfg.right_flick_exclude.iter().any(|e| e == "figma.exe"));
+        assert!(is_right_flick_excluded(
+            Some("Blender.EXE"),
+            &cfg.right_flick_exclude
+        ));
+        assert!(is_right_flick_excluded(
+            Some("figma.exe"),
+            &["figma".to_string()]
+        ));
+        assert!(!is_right_flick_excluded(
+            Some("chrome.exe"),
+            &cfg.right_flick_exclude
+        ));
+        assert!(!is_right_flick_excluded(None, &cfg.right_flick_exclude));
     }
 }

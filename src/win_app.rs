@@ -4,7 +4,7 @@ use crate::log_line;
 use crate::{
     actions, caps, card, config, context, crashlog, geometry, hook, install, island, layout,
     overlay, pin, profiles, renderer, spring, studio, submit_pro, subs, textops, theme, tray,
-    tutorial, update, window_ops,
+    tutorial, update, window_ops, worker,
 };
 
 use config::AppConfig;
@@ -87,6 +87,20 @@ pub(crate) fn schedule_idle_trim() {
     }
 }
 
+/// Cập nhật cache trạng thái cửa sổ foreground (fullscreen + danh sách loại trừ vẩy chuột phải)
+/// trên worker nền — giữ LL hook hoàn toàn không gọi Win32 chặn.
+fn refresh_foreground_state(exclude: Vec<String>) {
+    let _ = worker::aux().try_submit(move || {
+        let fs = window_ops::foreground_is_fullscreen();
+        let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+        let exe = (!fg.0.is_null())
+            .then(|| context::exe_name(fg))
+            .flatten();
+        let excluded = config::is_right_flick_excluded(exe.as_deref(), &exclude);
+        hook::set_foreground_state(fs, excluded);
+    });
+}
+
 /// Studio vừa lưu cấu hình → nạp lại ngay (phím kích hoạt, ngôn ngữ…).
 pub(crate) fn reload_config() {
     with_app(|a| {
@@ -95,6 +109,7 @@ pub(crate) fn reload_config() {
         if apply_hook_config(&a.cfg) {
             a.accent_changed();
         }
+        refresh_foreground_state(a.cfg.right_flick_exclude.clone());
     });
 }
 
@@ -148,6 +163,7 @@ struct App {
     reduced_motion: bool,
     selected_text: Option<String>,
     selection: Option<std::sync::mpsc::Receiver<Option<String>>>,
+    submit_preview_rx: Option<std::sync::mpsc::Receiver<Option<String>>>,
     opened_at: Instant,
     close_from: (Instant, f32, f32),
     sticky: bool,
@@ -215,6 +231,7 @@ impl App {
             reduced_motion: false,
             selected_text: None,
             selection: None,
+            submit_preview_rx: None,
             opened_at: Instant::now(),
             close_from: (Instant::now(), 1.0, 1.0),
             sticky: false,
@@ -290,7 +307,7 @@ impl App {
 
     fn open(&mut self, x: i32, y: i32) {
         let main = self.hwnd.0 as isize;
-        std::thread::spawn(move || {
+        let _ = worker::aux().try_submit(move || {
             island::prewarm(HWND(main as *mut _));
         });
         unsafe {
@@ -314,13 +331,14 @@ impl App {
                 && !enabled.as_bool()
         };
         self.selected_text = None;
-        self.selection = self.target.map(|h| {
+        self.selection = self.target.and_then(|h| {
             let h = h.0 as isize;
             let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let _ = tx.send(actions::selected_query(h));
-            });
-            rx
+            worker::query()
+                .try_submit(move || {
+                    let _ = tx.send(actions::selected_query(h));
+                })
+                .then_some(rx)
         });
         self.pinned = self.target.map(window_ops::is_topmost).unwrap_or(false);
         self.target_opacity = self.target.map(window_ops::opacity_percent).unwrap_or(100);
@@ -351,6 +369,21 @@ impl App {
             context::AppKind::Browser => if vi { "Link tab này" } else { "This tab" }.to_string(),
             context::AppKind::Code => "Shift+Alt+F".to_string(),
             context::AppKind::Other => "HEX · px".to_string(),
+        };
+        // Smart Submit Preview bất đồng bộ qua worker giới hạn: hiện tên file đích + dung lượng / cảnh báo khoá.
+        self.submit_preview_rx = if self.kind == context::AppKind::Explorer {
+            self.target.and_then(|h| {
+                let h = h.0 as isize;
+                let cfg = self.cfg.clone();
+                let (tx, rx) = std::sync::mpsc::channel();
+                worker::query()
+                    .try_submit(move || {
+                        let _ = tx.send(actions::submit_preview_for_explorer(h, &cfg));
+                    })
+                    .then_some(rx)
+            })
+        } else {
+            None
         };
 
         let mon = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
@@ -524,9 +557,10 @@ impl App {
         let chosen = number.or(self.current);
         // Thả quá nhanh khi chưa hất (touchpad chạm 2 ngón, bấm nhanh Alt+Q)
         // → giữ vòng tròn mở, rê chuột tới cánh rồi click trái để chọn.
-        // (Giữ CapsLock thì không cần: thả ở tâm = hủy.)
+        // (Giữ CapsLock / Vẩy chuột phải không cần sticky: thả ở tâm = hủy.)
         if !self.sticky
             && hook::source() != hook::Source::Caps as u8
+            && hook::source() != hook::Source::Flick as u8
             && chosen.is_none()
             && self.opened_at.elapsed() < std::time::Duration::from_millis(TAP_MS)
         {
@@ -704,7 +738,6 @@ impl App {
         let dx = (p.x - self.center.0) as f32 / k;
         let dy = (p.y - self.center.1) as f32 / k;
         let main = geometry::hit_test(dx, dy).map(|s| Slot::ALL[self.cfg.wheel_order[s.index()]]);
-        let inside_ring = (dx * dx + dy * dy).sqrt() <= geometry::SUB_R_IN;
 
         if let Some(s) = self.sub_slot {
             let hit = geometry::sub_hit(dx, dy, self.sector_angle(s), self.sub_items.len());
@@ -724,15 +757,42 @@ impl App {
         }
 
         self.current = main;
-        match (main, self.dwell) {
-            (Some(c), Some((d, t))) if c == d => {
-                let held = t.elapsed() >= std::time::Duration::from_millis(geometry::SUB_DWELL_MS);
-                if held && inside_ring && !self.closing {
-                    self.open_sub(c);
-                }
+        let (dwell_slot, dwell_ms) = match self.dwell {
+            Some((d, t)) if Some(d) == main => (Some(d), t.elapsed().as_millis() as u64),
+            _ => {
+                self.dwell = main.map(|c| (c, Instant::now()));
+                (main, 0)
             }
-            (Some(c), _) => self.dwell = Some((c, Instant::now())),
-            (None, _) => self.dwell = None,
+        };
+        if !self.closing {
+            match geometry::sub_open_trigger(
+                dx,
+                dy,
+                main,
+                dwell_slot,
+                dwell_ms,
+                self.cfg.sub_flick,
+            ) {
+                geometry::SubTrigger::Dwell(c) => self.open_sub(c),
+                geometry::SubTrigger::FlickThrough(c) => {
+                    // Đã kiểm tra không có vòng phụ cho cánh này ở lần trước thì bỏ qua.
+                    let blocked = self
+                        .dwell
+                        .is_some_and(|(d, t)| d == c && t > Instant::now());
+                    if !blocked {
+                        self.open_sub(c);
+                        if self.sub_slot == Some(c) {
+                            self.sub_current = geometry::sub_hit(
+                                dx,
+                                dy,
+                                self.sector_angle(c),
+                                self.sub_items.len(),
+                            );
+                        }
+                    }
+                }
+                geometry::SubTrigger::None => {}
+            }
         }
     }
 
@@ -917,6 +977,14 @@ impl App {
 
         if !self.closing {
             self.update_hover();
+            if let Some(rx) = self.submit_preview_rx.as_ref() {
+                if let Ok(preview) = rx.try_recv() {
+                    if let Some(sub) = preview {
+                        self.smart_sub = sub;
+                    }
+                    self.submit_preview_rx = None;
+                }
+            }
         }
         for (i, slot) in Slot::ALL.iter().enumerate() {
             self.hover[i].target = if self.current == Some(*slot) {
@@ -1096,6 +1164,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_NCHITTEST => return LRESULT(HTTRANSPARENT as isize),
         WM_DPICHANGED => return LRESULT(0), // tự quản lý kích thước theo DPI
         hook::PW_OPEN => {
+            if with_app(|a| a.cfg.fullscreen_guard).unwrap_or(false)
+                && window_ops::foreground_is_fullscreen()
+            {
+                if let Some(exclude) = with_app(|a| a.cfg.right_flick_exclude.clone()) {
+                    refresh_foreground_state(exclude);
+                }
+                hook::set_inactive();
+                return LRESULT(0);
+            }
             hook::send_mask_key();
             let (x, y) = hook::unpack_point(lparam.0);
             log_line(&format!(
@@ -1134,6 +1211,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         hook::PW_CAPS_ARM => {
             SetTimer(hwnd, TIMER_CAPS_HOLD, caps::HOLD_MS, None);
+            return LRESULT(0);
+        }
+        hook::PW_FG_CHANGED => {
+            hook::ack_foreground_refresh();
+            if let Some(exclude) = with_app(|a| a.cfg.right_flick_exclude.clone()) {
+                refresh_foreground_state(exclude);
+            }
             return LRESULT(0);
         }
         WM_TIMER if wparam.0 == TIMER_CAPS_HOLD => {
@@ -1507,8 +1591,12 @@ fn self_test(hwnd: HWND, preview_sub: bool) -> i32 {
 }
 
 thread_local! {
-    /// Bản mới đã tải xong nhưng đang bận (vòng tròn / Studio mở) → chờ rảnh mới thay.
-    static PENDING_UPDATE: RefCell<Option<(String, std::path::PathBuf)>> = const { RefCell::new(None) };
+    /// Bản mới đã tải xong nhưng đang bận (vòng tròn / Studio / ảnh ghim mở) → chờ rảnh mới thay.
+    static PENDING_UPDATE: RefCell<Option<(update::Release, std::path::PathBuf)>> = const { RefCell::new(None) };
+}
+
+fn is_update_busy(studio: bool, overlay: bool, card: bool, pins: usize, wheel: bool) -> bool {
+    studio || overlay || card || pins > 0 || wheel
 }
 
 fn open_releases_page() {
@@ -1617,9 +1705,9 @@ fn on_update_result(hwnd: HWND, out: update::Outcome) {
 fn on_update_ready(hwnd: HWND, st: update::Staged) {
     let vi = with_app(|a| a.cfg.is_vi()).unwrap_or(true);
     match st.result {
-        Ok((tag, path)) => {
-            log_line(&format!("Đã tải {tag}, SHA-256 khớp"));
-            PENDING_UPDATE.with(|p| *p.borrow_mut() = Some((tag, path)));
+        Ok((rel, path)) => {
+            log_line(&format!("Đã tải {}, SHA-256 khớp", rel.tag));
+            PENDING_UPDATE.with(|p| *p.borrow_mut() = Some((rel, path)));
             try_apply_update(hwnd);
         }
         Err(e) => {
@@ -1643,37 +1731,37 @@ fn on_update_ready(hwnd: HWND, st: update::Staged) {
 
 /// Thay exe + khởi động lại nếu đang rảnh; bận thì hẹn 1 phút sau thử lại.
 fn try_apply_update(hwnd: HWND) {
-    let busy = studio::is_open()
-        || overlay::is_open()
-        || card::is_open()
-        || with_app(|a| a.visible).unwrap_or(false);
+    let busy = is_update_busy(
+        studio::is_open(),
+        overlay::is_open(),
+        card::is_open(),
+        pin::count(),
+        with_app(|a| a.visible).unwrap_or(false),
+    );
     if busy {
         unsafe {
             SetTimer(hwnd, TIMER_APPLY_UPDATE, 60_000, None);
         }
         return;
     }
-    let Some((tag, staged)) = PENDING_UPDATE.with(|p| p.borrow_mut().take()) else {
+    let Some((rel, staged)) = PENDING_UPDATE.with(|p| p.borrow_mut().take()) else {
         return;
     };
     let exe = match std::env::current_exe() {
         Ok(e) => e,
         Err(e) => return log_line(&format!("Cập nhật: {e}")),
     };
-    if let Err(e) = update::swap_in(&exe, &staged) {
-        log_line(&format!("Cập nhật lỗi: {e}"));
-        let _ = std::fs::remove_file(&staged);
-        return;
-    }
-    let arg = format!("--updated={tag}");
-    match install::launch(&exe, &["--wait", &arg]) {
+    let arg = format!("--updated={}", rel.tag);
+    match update::apply_and_launch(&exe, &staged, &rel, |p| {
+        install::launch(p, &["--wait", &arg])
+    }) {
         Ok(()) => {
-            log_line(&format!("Cập nhật lên {tag}: khởi động lại"));
+            log_line(&format!("Cập nhật lên {}: khởi động lại", rel.tag));
             unsafe {
                 let _ = DestroyWindow(hwnd);
             }
         }
-        Err(e) => log_line(&format!("Cập nhật: không chạy được bản mới: {e}")),
+        Err(e) => log_line(&format!("Cập nhật lỗi: {e}")),
     }
 }
 
@@ -1921,6 +2009,9 @@ pub fn main() {
         log_line(&format!("Lỗi cài hook: {e}"));
         std::process::exit(1);
     }
+    if let Some(exclude) = with_app(|a| a.cfg.right_flick_exclude.clone()) {
+        refresh_foreground_state(exclude);
+    }
     island::sync_theme();
     tray::add(hwnd);
     // Trim RAM ngay sau khởi động để đạt mục tiêu < 6 MB khi rảnh.
@@ -1979,4 +2070,12 @@ pub fn main() {
 fn shutdown() {
     let app = APP.with(|c| c.borrow_mut().take());
     drop(app);
+}
+
+#[test]
+fn update_busy_respects_pinned_screenshots() {
+    assert!(!is_update_busy(false, false, false, 0, false));
+    assert!(is_update_busy(false, false, false, 1, false));
+    assert!(is_update_busy(true, false, false, 0, false));
+    assert!(is_update_busy(false, false, false, 0, true));
 }

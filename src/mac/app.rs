@@ -12,6 +12,7 @@ use crate::{config, layout, log_line, profiles, theme, tutorial};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -21,6 +22,8 @@ static HISTORY: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 const HISTORY_MAX: usize = 10;
 /// Bản mới trên GitHub (tag) nếu có.
 static NEW_VERSION: Mutex<Option<String>> = Mutex::new(None);
+/// Theo dõi trạng thái vòng tròn cho thread nền (không gọi `exit(0)` khi vòng tròn đang mở).
+static WHEEL_OPEN: AtomicBool = AtomicBool::new(false);
 
 // Tag menu.
 const TAG_TUTORIAL: isize = 1;
@@ -537,6 +540,7 @@ fn show_at(a: &mut App, center: (f64, f64)) {
     a.opacity = Spring::new(0.0, 600.0, 46.0);
     a.opacity.target = 1.0;
     a.open = true;
+    WHEEL_OPEN.store(true, Ordering::Release);
     a.closing = false;
     a.last_frame = Instant::now();
     a.opened_at = Instant::now();
@@ -697,6 +701,7 @@ const IDLE_TRIM_SECS: u64 = 20;
 
 fn hide(a: &mut App) {
     a.open = false;
+    WHEEL_OPEN.store(false, Ordering::Release);
     a.closing = false;
     a.sticky = false;
     if !a.panel.is_null() {
@@ -1242,14 +1247,14 @@ fn mic_toggle(vi: bool) {
 }
 
 fn custom(a: &profiles::CustomAction, vi: bool) {
-    match a.kind.as_str() {
+    match a.kind.trim() {
         "keys" => {
             if need_ax(vi) && !sys::post_combo(&a.value) {
                 sys::notify("PieWheel", &format!("{} ✕ {}", a.label, a.value));
             }
         }
         "url" => {
-            sys::open(&[a.value.as_str()]);
+            sys::open(&[a.value.trim()]);
         }
         "open" => {
             let v = a.value.trim();
@@ -1259,16 +1264,45 @@ fn custom(a: &profiles::CustomAction, vi: bool) {
                 sys::open(&["-a", v]);
             }
         }
-        _ => {
-            let cmd = format!(
-                "{} {}",
-                a.value,
-                a.args.replace("{text}", "").replace("{file}", "")
+        "run" => {
+            let act = a.clone();
+            std::thread::spawn(move || {
+                let prog = act.value.trim();
+                if prog.is_empty() {
+                    return;
+                }
+                let text = if act.args.contains("{text}") {
+                    sys::clipboard_text()
+                } else {
+                    String::new()
+                };
+                let file = if act.args.contains("{file}") {
+                    sys::finder_selection()
+                        .and_then(|v| v.into_iter().next())
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                // Tách tham số trực tiếp thành argv, không bao giờ gọi `/bin/sh -c`.
+                let argv = macplan::split_posix_args(&act.args, &text, &file);
+                if let Err(e) = std::process::Command::new(prog).args(&argv).spawn() {
+                    sys::notify(&act.label, &format!("{prog}: {e}"));
+                }
+            });
+        }
+        other => {
+            sys::notify(
+                &a.label,
+                &format!(
+                    "{}: \"{other}\"",
+                    if vi {
+                        "Loại hành động không hỗ trợ"
+                    } else {
+                        "Unsupported action kind"
+                    }
+                ),
             );
-            let _ = std::process::Command::new("/bin/sh")
-                .arg("-c")
-                .arg(cmd.trim())
-                .spawn();
         }
     }
 }
@@ -2112,7 +2146,17 @@ fn latest_release_json() -> Result<String, String> {
             std::thread::sleep(Duration::from_secs(3));
         }
         let mut cmd = std::process::Command::new("/usr/bin/curl");
-        cmd.args(["-sSL", "-m", "20", "-H", "User-Agent: PieWheel"]);
+        cmd.args([
+            "-sSL",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "-m",
+            "20",
+            "-H",
+            "User-Agent: PieWheel",
+        ]);
         if let Ok(t) = std::env::var("GH_TOKEN") {
             if !t.is_empty() {
                 cmd.args(["-H", &format!("Authorization: Bearer {t}")]);
@@ -2132,13 +2176,35 @@ fn latest_release_json() -> Result<String, String> {
     Err(format!("không đọc được release mới nhất: {last}"))
 }
 
-/// Đọc bản mới nhất trên GitHub Releases (chỉ đọc số phiên bản, không gửi dữ liệu cá nhân).
+fn now_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn is_ui_busy() -> bool {
+    WHEEL_OPEN.load(Ordering::Acquire) || super::settings::is_open_atomic()
+}
+
+/// Đọc bản mới nhất trên GitHub Releases (tối đa 1 lần/24h, chỉ đọc số phiên bản).
 fn check_update(vi: bool) {
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(30));
+        let now = now_unix_secs();
+        let cfg = config::load_config();
+        if !macplan::update_due(cfg.check_updates, cfg.update_checked_at, now) {
+            return;
+        }
         let Ok(json) = latest_release_json() else {
             return;
         };
+        // Đọc lại config mới nhất sau khi chờ mạng để không ghi đè thay đổi user vừa lưu.
+        let mut fresh_cfg = config::load_config();
+        if !fresh_cfg.load_failed {
+            fresh_cfg.update_checked_at = now_unix_secs();
+            let _ = config::save_config(&fresh_cfg);
+        }
         let Some(tag) = macplan::latest_tag(&json) else {
             return;
         };
@@ -2147,6 +2213,10 @@ fn check_update(vi: bool) {
         }
         if let Ok(mut g) = NEW_VERSION.lock() {
             *g = Some(tag.clone());
+        }
+        // Chờ tới khi vòng tròn và cửa sổ Cài đặt đóng hẳn mới thay app và thoát.
+        while is_ui_busy() {
+            std::thread::sleep(Duration::from_secs(5));
         }
         match self_update(&json) {
             Ok(()) => {
@@ -2158,6 +2228,9 @@ fn check_update(vi: bool) {
                         format!("Updated to {tag}. If snapping stops working, re-enable PieWheel under Accessibility.")
                     },
                 );
+                while is_ui_busy() {
+                    std::thread::sleep(Duration::from_secs(2));
+                }
                 std::process::exit(0);
             }
             Err(e) => {
@@ -2189,7 +2262,16 @@ fn self_update(json: &str) -> Result<(), String> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let zip = dir.join("PieWheel.zip");
     let ok = std::process::Command::new("/usr/bin/curl")
-        .args(["-fsSL", "-m", "300", "-o"])
+        .args([
+            "-fsSL",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "-m",
+            "300",
+            "-o",
+        ])
         .arg(&zip)
         .arg(&url)
         .status()
@@ -2226,6 +2308,10 @@ fn self_update(json: &str) -> Result<(), String> {
     let new_app = unz.join("PieWheel.app");
     if !ok || !new_app.join("Contents/MacOS/piewheel").exists() {
         return Err("giải nén lỗi".into());
+    }
+    // Đảm bảo vòng chọn / cửa sổ Cài đặt đã đóng hẳn trước khi thay bundle và mở bản mới.
+    while is_ui_busy() {
+        std::thread::sleep(Duration::from_secs(2));
     }
     // Đổi chỗ: bản cũ → .old, bản mới vào đúng chỗ; lỗi thì trả bản cũ về.
     let old = format!("{bundle}.old");

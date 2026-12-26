@@ -585,6 +585,101 @@ pub fn mac_asset(json: &str) -> Option<(String, u64, String)> {
     })
 }
 
+/// Chu kỳ kiểm tra bản mới tự động (24 giờ).
+pub const UPDATE_INTERVAL_SECS: u64 = 24 * 60 * 60;
+
+/// Đã đến hạn kiểm tra bản mới chưa (chống gọi API mỗi lần mở lại app trong ngày).
+pub fn update_due(enabled: bool, last_check: u64, now: u64) -> bool {
+    enabled && now.saturating_sub(last_check) >= UPDATE_INTERVAL_SECS
+}
+
+/// Tách chuỗi tham số kiểu POSIX (tôn trọng `'...'`, `"..."`, `\`) rồi thay `{text}` / `{file}`
+/// trực tiếp trong từng phần tử `Vec<String>` — không bao giờ chạy qua `/bin/sh -c`.
+pub fn split_posix_args(template: &str, text: &str, file: &str) -> Vec<String> {
+    let mut raw_tokens: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut in_token = false;
+    let mut quote: Option<char> = None;
+    let mut chars = template.chars().peekable();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some('\'') => {
+                if c == '\'' {
+                    quote = None;
+                } else {
+                    cur.push(c);
+                }
+            }
+            Some('"') => {
+                if c == '"' {
+                    quote = None;
+                } else if c == '\\' {
+                    if let Some(&next) = chars.peek() {
+                        if matches!(next, '"' | '\\') {
+                            cur.push(chars.next().unwrap());
+                        } else {
+                            cur.push(c);
+                        }
+                    } else {
+                        cur.push(c);
+                    }
+                } else {
+                    cur.push(c);
+                }
+            }
+            None => match c {
+                '\'' | '"' => {
+                    quote = Some(c);
+                    in_token = true;
+                }
+                '\\' => {
+                    in_token = true;
+                    if let Some(next) = chars.next() {
+                        cur.push(next);
+                    }
+                }
+                c if c.is_whitespace() => {
+                    if in_token {
+                        raw_tokens.push(std::mem::take(&mut cur));
+                        in_token = false;
+                    }
+                }
+                _ => {
+                    in_token = true;
+                    cur.push(c);
+                }
+            },
+            Some(_) => unreachable!(),
+        }
+    }
+    if in_token {
+        raw_tokens.push(cur);
+    }
+    raw_tokens
+        .into_iter()
+        .map(|tok| replace_once_placeholders(&tok, text, file))
+        .collect()
+}
+
+/// Thay `{text}` và `{file}` trong một lượt (giá trị chèn vào không bị thay lần 2).
+fn replace_once_placeholders(s: &str, text: &str, file: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    loop {
+        let next = [("{text}", text), ("{file}", file)]
+            .into_iter()
+            .filter_map(|(k, v)| rest.find(k).map(|i| (i, k, v)))
+            .min_by_key(|(i, _, _)| *i);
+        let Some((i, k, v)) = next else {
+            out.push_str(rest);
+            return out;
+        };
+        out.push_str(&rest[..i]);
+        out.push_str(v);
+        rest = &rest[i + k.len()..];
+    }
+}
+
 /// Thư mục `.app` chứa file chạy (`…/PieWheel.app/Contents/MacOS/piewheel` → `…/PieWheel.app`).
 pub fn bundle_of(exe: &str) -> Option<&str> {
     exe.find(".app/Contents/MacOS/").map(|i| &exe[..i + 4])
@@ -801,5 +896,36 @@ mod tests {
         let small = Rect::new(0, 0, 800, 600);
         let m = move_to_screen(&big, &work, &small);
         assert!(m.width() <= 800 && m.height() <= 600);
+    }
+
+    #[test]
+    fn posix_args_split_safely_without_shell() {
+        assert_eq!(
+            split_posix_args(
+                r#"-c "hello world" {text} --file={file}"#,
+                "$(rm -rf /); echo hi",
+                "/Users/a/My File.pdf"
+            ),
+            vec![
+                "-c",
+                "hello world",
+                "$(rm -rf /); echo hi",
+                "--file=/Users/a/My File.pdf",
+            ]
+        );
+        // Không thay đệ quy {file} nằm trong {text}.
+        assert_eq!(
+            split_posix_args("{text} '{file}'", "{file}", "F"),
+            vec!["{file}", "F"]
+        );
+        assert!(split_posix_args("   ", "a", "b").is_empty());
+    }
+
+    #[test]
+    fn mac_update_throttle() {
+        assert!(update_due(true, 0, 100_000));
+        assert!(!update_due(true, 100_000, 100_000 + 3600));
+        assert!(update_due(true, 100_000, 100_000 + UPDATE_INTERVAL_SECS));
+        assert!(!update_due(false, 0, 100_000));
     }
 }
